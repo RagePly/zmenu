@@ -26,10 +26,15 @@ S2 (arg-entry stage) is being built on branch `s2` — that branch is the
 umbrella for *all* of S2 per docs/SCOPE.md §5.1, not just one feature off
 it, so keep building S2 work there rather than spinning up narrower
 per-feature branches. Done so far: the cursor-driven Search/Args stage
-switch, and Alt-h capture-to-doc-hub (confirmed working, including the doc
-hub shrinking to fit its content up to the same height cap as the search
-list). Still outstanding within S2's scope: man-page lookup as the hub's
-default/first doc, cycling between multiple saved docs, Ctrl-jk/Ctrl-du hub
+switch; Alt-h capture-to-doc-hub with the hub shrinking to fit content up
+to the same height cap as the search list; and multi-doc-per-program
+support per docs/SCOPE.md §5.5 — docs keyed on `[program, ...args]` (not
+just program name), content-addressed storage (`docs/<md5>.txt` + a JSON
+index, see `src/doc_hub.rs`), longest-prefix-match default selection with
+a red title when the shown doc doesn't actually match what's typed, and
+Ctrl-Shift-Left/Right cycling. Not yet confirmed working against a running
+build. Still outstanding within S2's scope: man-page lookup as the hub's
+first doc (ordering before the args-keyed docs), Ctrl-jk/Ctrl-du hub
 scrolling, and the argument-completion list (this last one was explicitly
 deferred, not forgotten — see docs/SCOPE.md).
 

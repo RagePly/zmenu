@@ -116,9 +116,10 @@ If any keybindings is missing, think about what emacs would do.
 - `Alt-h` captured output is persisted to disk so it can be reused as a documentation source. Suggest an
   XDG-compliant path — `$XDG_DATA_HOME/zmenu` (typically `~/.local/share/zmenu`) — rather than the literal
   `~/.local/zmenu` mentioned earlier, to follow the same convention other CLI/GUI tools use for user data.
-- Multiple cache entries per program, keyed on the *args prefix* used to capture them — see §5.5. (Man
-  page text, once implemented, is a separate, single per-program entry — it isn't keyed on args, since a
-  man page isn't captured per-subcommand the way `--help` output is.)
+- Multiple cache entries per program, keyed on the *args prefix* used to capture them, stored
+  content-addressed with a JSON index — see §5.5 for the exact scheme. (Man page text, once
+  implemented, is a separate, single per-program entry — it isn't keyed on args, since a man page
+  isn't captured per-subcommand the way `--help` output is.)
 
 ### 5.5 Doc Hub: Multiple Docs Per Program
 
@@ -136,12 +137,17 @@ docs per program, pick a sensible one by default as you type, and let you cycle 
 - Examples: `pacman -S --help` → key `[pacman, -S]`. `pacman -Q --help` → key `[pacman, -Q]`.
   `pacman --help` → key `[pacman]`.
 
-**Storage.** Generalizes the existing `$XDG_DATA_HOME/zmenu/<program>/help.txt` layout (§5.4) by
-nesting one directory level per extra key token: `.../zmenu/<program>/<arg1>/.../<argN-1>/help.txt`.
-A key of just `[program]` still lands at `.../zmenu/<program>/help.txt`, so this is backwards
-compatible with docs already captured before this feature. Each `help.txt` also needs the *exact*
-command line it was captured with (see "Title" below) — store it as the file's first line, blank
-line, then the captured stdout, rather than a separate sidecar file.
+**Storage.** Not path-based (superseding the nested-directory scheme originally drafted here) —
+per later feedback, content is stored under a content-addressed filename and a JSON index maps
+programs to their docs:
+- `$XDG_DATA_HOME/zmenu/docs/<md5-of-content>.txt` — the captured text, named by the MD5 hash of
+  its own bytes. Identical output (e.g. re-capturing the same doc) reuses the same file instead of
+  duplicating it.
+- `$XDG_DATA_HOME/zmenu/index.json` — `{ "<program>": [{ "command": "...", "key": [...], "content_hash": "..." }, ...] }`.
+  `command` is the exact command line captured (for the title, §"Title" below); `key` is the
+  derived key above, stored rather than re-derived on lookup; `content_hash` names the file above.
+  Capturing the same `(program, key)` again replaces that entry (and its content file target) —
+  entries aren't accumulated as duplicates.
 
 **Which doc is shown by default.** While in S2, look at all docs saved under the current program
 and compare each one's key against the tokens currently typed after the program name:
