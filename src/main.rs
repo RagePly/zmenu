@@ -152,11 +152,9 @@ fn stage_for(text: &str, cursor: i32) -> Stage {
 
 /// Loads `content` into the doc hub and scrolls to the top. No dynamic
 /// sizing here at all: the hub's height is static, fixed once at
-/// construction time (see `doc_scroller`'s `height_request` in `build_ui`)
-/// rather than measured/clamped per call — see docs/STYLE.md for why
-/// (`ScrolledWindow`'s content-based sizing mechanisms don't work
-/// reliably with a `TextView` child, so this stopped trying to size it
-/// dynamically to begin with).
+/// construction time (`doc_scroller`'s min/max-content-height in
+/// `build_ui`) rather than measured/clamped per call — see docs/STYLE.md
+/// and that widget's doc comment for why.
 fn set_doc_content(doc_buffer: &gtk::TextBuffer, doc_scroller: &gtk::ScrolledWindow, content: &str) {
     doc_buffer.set_text(content);
     doc_buffer.place_cursor(&doc_buffer.start_iter());
@@ -263,10 +261,17 @@ fn build_ui(app: &Application) {
 
     // Doc hub (S2): read-only, shown instead of the search list once the
     // cursor moves past the program name into its args — see `update_view`.
+    //
     // Static height, fixed here at construction and never touched again
-    // (see `set_doc_content`) — ScrolledWindow's usual content-based sizing
-    // mechanisms don't work reliably with a TextView child, so this isn't
-    // trying to shrink-to-fit like the search list, just a fixed panel.
+    // (see `set_doc_content`). Per GTK's own gtk_scrolled_window_measure():
+    // when vscrollbar_policy is Never, the ScrolledWindow measures to fit
+    // ALL of the child's content unconditionally, ignoring
+    // min/max-content-height entirely — that clamp only applies when the
+    // policy allows an actual scrollbar. So unlike the search list's
+    // `scroller` (Never is fine there — its content is separately capped to
+    // MAX_RESULTS rows, so it never had "too much" content to expose this),
+    // the doc hub needs Automatic here for the height to actually be
+    // respected for arbitrarily long captured output.
     let doc_buffer = gtk::TextBuffer::new(None::<&gtk::TextTagTable>);
     let doc_view = gtk::TextView::builder()
         .buffer(&doc_buffer)
@@ -284,8 +289,9 @@ fn build_ui(app: &Application) {
         .child(&doc_view)
         .vexpand(false)
         .hscrollbar_policy(gtk::PolicyType::Never)
-        .vscrollbar_policy(gtk::PolicyType::Never)
-        .height_request(MAX_LIST_HEIGHT_PX)
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .min_content_height(MAX_LIST_HEIGHT_PX)
+        .max_content_height(MAX_LIST_HEIGHT_PX)
         .visible(false)
         .build();
 

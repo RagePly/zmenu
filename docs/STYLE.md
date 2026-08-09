@@ -44,10 +44,12 @@ supersession so the history stays legible.
 - **Doc hub sizing**: static, not dynamic. Fixed at `MAX_LIST_HEIGHT_PX` whenever shown,
   regardless of content length — no shrink-to-fit, no measuring. Short output leaves blank
   space below it; that's the accepted tradeoff. This is a deliberate departure from the search
-  list's shrink-to-fit behavior (which does still apply to the list), not an oversight — three
-  attempts at making the hub dynamic/capped all ran into the same unreliable GTK
-  `ScrolledWindow`+`TextView` sizing behavior (see the Log), so dynamic sizing for this specific
-  panel is off the table unless a fundamentally different technique is proposed.
+  list's shrink-to-fit behavior (which does still apply to the list), not an oversight. Getting
+  even the static cap to actually hold took several attempts (see the Log) — the eventual root
+  cause was `vscrollbar_policy(Never)` silently disabling GTK's min/max-content-height clamping
+  altogether, not GTK/TextView sizing being unreliable in general. `doc_scroller` must keep
+  `vscrollbar_policy(Automatic)` for the cap to mean anything; don't "simplify" it back to
+  `Never` to hide the scrollbar without re-reading that Log entry first.
 - **Cycling reaches every match, not just the visible ones**: with e.g. 1000 matches, arrow/Tab
   cycling must go through all 1000 before wrapping, even though only `MAX_LIST_HEIGHT_PX`'s
   worth is ever visible at once (scrolling reveals the rest). Selection count and visible-row
@@ -192,6 +194,30 @@ supersession so the history stays legible.
   measures or resizes anything — it only sets the text, resets the cursor mark, and resets the
   scroll position. Short output now leaves blank space below it in the hub instead of shrinking
   the panel, which is the explicit tradeoff of "static, not dynamic."
+
+  **Superseded same day, see next entry** — still grew past the cap for long content; short
+  content correctly sat at the floor. That split (floor respected, ceiling not) was the clue
+  that finally pinned down the actual bug — see next entry.
+
+- **2026-08-09 (root cause found)** — Read GTK's own `gtk_scrolled_window_measure()` source
+  ([gtkscrolledwindow.c](https://github.com/GNOME/gtk/blob/main/gtk/gtkscrolledwindow.c)) after
+  the user asked to actually look up the widget's documentation instead of guessing again. Found
+  it: `need_child_size = propagate_natural_height || vscrollbar_policy == GTK_POLICY_NEVER`, and
+  when the vertical policy is `Never`, the ScrolledWindow sizes to fit **all** of the child's
+  content unconditionally — `min/max-content-height` is only honored in the `else` branch, i.e.
+  only when the policy allows an actual scrollbar. `doc_scroller` had
+  `vscrollbar_policy(PolicyType::Never)`, carried over from the search list's `scroller` (where
+  `Never` is fine, because that list's *content* is separately capped to `MAX_RESULTS` rows in
+  `refilter`, so it never had enough content to expose this). The doc hub has no such content
+  cap — it shows arbitrarily long captured `--help` output — so `Never` let it grow unbounded.
+  This is the real explanation for every previous doc-hub sizing attempt in this log: all of them
+  were trying to get `min/max-content-height` to apply while the policy setting silently disabled
+  that code path. Fixed in `src/main.rs`: `doc_scroller`'s `vscrollbar_policy` is now `Automatic`
+  (not `Never`), with `min_content_height(MAX_LIST_HEIGHT_PX)` == `max_content_height` for a
+  static (non-shrinking) height, per the previous entry's "static, not dynamic" feedback. A
+  scrollbar can now actually appear (GTK4's default overlay style — a thin auto-hiding indicator,
+  not permanently reserved space) for content taller than the cap, which is correct: this panel
+  is supposed to be scrollable.
 
 - **2026-08-09 (S1, branch `s1-full-cycle` off `main`)** — Bug found while using the finished doc
   hub feature: cycling through S1's fuzzy-match list wraps around after only `MAX_RESULTS` (20)
