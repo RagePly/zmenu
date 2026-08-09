@@ -1,0 +1,147 @@
+# zmenu — Style Guide (running log)
+
+This is not a formalized style guide yet — it's a running log of style/UI feedback as it's
+given, so it doesn't get lost between sessions. At some point this should be consolidated
+into an actual style guide (palette, spacing scale, typography rules, etc.) once the look has
+settled down. Until then: append new feedback under "Log", newest at the bottom, keep entries
+short and dated. When something below gets superseded, don't delete it — just note the
+supersession so the history stays legible.
+
+## Current rules (derived from the log below)
+
+- **Theme**: dark, gruvbox-inspired, slightly brown/warm grey — not neutral/cool grey.
+  - Base background: `#3c3836`
+  - Selected-row background: `#1d2021` (much darker than base)
+  - Base text: white (`#ffffff`)
+  - Selected-row text: white, **bold**
+  - Fuzzy-matched characters: **bold**, light blue (`#87cefa`) — must stay legible against
+    both the base and selected row backgrounds.
+- **Result list sizing/visibility**: no list at all while the query is empty. Once typing
+  starts, the list shrinks/grows to fit however many matches there are (no fixed-height empty
+  space), capped at `MAX_RESULTS` rows.
+- **Prompt position**: the prompt (entry) must stay fixed on screen regardless of how tall the
+  result list above it currently is — the list grows/shrinks without displacing the prompt.
+  Position must be computed from the actual monitor size (queried via GDK at runtime), not a
+  hardcoded pixel guess — a fixed guess broke on at least one high-DPI screen. (User has since
+  hand-tuned the exact margin values in `src/main.rs`; the "query real monitor size, don't
+  hardcode" principle still stands.)
+- **Font**: monospace, everywhere (prompt entry and result list).
+- **Result list order**: reverse — the closest/best match is the *last* (bottom) row, right
+  above the prompt; less relevant matches are further up. Default selection on a fresh query is
+  the closest match (bottom row), and the list auto-scrolls to show the bottom by default.
+  Consequence: paging through less-relevant results scrolls *up*, not down.
+- **Tab direction (trial, not finalized)**: `Tab` moves the selection up (toward the closer
+  matches) and `Shift-Tab` moves it down — a reversed, self-contained pair, opposite of
+  `Up`/`Down` respectively. `Up`/`Ctrl-n`/`Ctrl-p` are unchanged. This is explicitly a trial the
+  user wants to feel out, not a settled decision — don't treat it as final until confirmed.
+- **S1/S2 stage rule (prompt cursor)**: the fzf search list is shown exactly when a character
+  typed *right now* would land inside the program-name token — i.e. cursor at or before the
+  separating space. Typing the space itself immediately switches to the doc hub (S2); there is
+  no "still on the space" grace position. Don't describe/implement this in terms of raw cursor
+  offsets — think "would the next typed char be part of the query."
+
+## Log
+
+- **2026-08-09** — Initial dark theme pass, in response to the first color scheme (GNOME-blue
+  selection highlight) making the blue fuzzy-match characters unreadable on a blue selected
+  background. Feedback: switch to a dark grey background with a slight brown tint (gruvbox
+  style), white font, selected rows get bold text and a much darker background than
+  unselected rows, and fuzzy-matched characters should be bold light blue. Implemented in
+  `src/main.rs` via a GTK CSS stylesheet (see "Current rules" above for the exact values used).
+
+- **2026-08-09** — Scroll-follow feedback confirmed fine as implemented (2-row margin, wraps
+  cleanly). New feedback: don't show any list before the user has typed something; once typing,
+  the list should shrink/grow to fit the actual number of matches rather than reserving a fixed
+  block of space; and the prompt itself must not move on screen as the list resizes.
+  Implemented in `src/main.rs`: the layer-shell window is now anchored to the bottom edge (fixed
+  `WINDOW_BOTTOM_MARGIN_PX` from the screen edge) instead of only being centered, so the window
+  grows/shrinks from the top and the prompt at the bottom stays put; the `ScrolledWindow` uses
+  `propagate_natural_height` with a `MAX_LIST_HEIGHT_PX` cap so it sizes to the match count; and
+  it's hidden entirely (and the fuzzy match is skipped) when the query is empty.
+
+- **2026-08-09** — The fixed `WINDOW_BOTTOM_MARGIN_PX` guess (300px) from the previous entry put
+  the prompt in the lower-right corner on a high-DPI screen instead of centered. Feedback: query
+  the actual screen dimensions and center on whatever screen the app runs on, rather than
+  guessing a constant. Implemented in `src/main.rs`: the window is now anchored to the
+  bottom-left corner (not just the bottom edge), with both margins computed at startup from
+  `gdk::Display::monitors()` — `margin_left` centers the fixed-width window horizontally against
+  the real monitor width, and `margin_bottom` centers the window's *largest* possible height
+  (list fully expanded, `MAX_LIST_HEIGHT_PX` + an entry-height estimate) against the real monitor
+  height, so the prompt lands centered on any screen and still doesn't move as the list resizes.
+  Falls back to a 1920×1080 guess (`FALLBACK_MONITOR_SIZE_PX`) only if no monitor can be queried.
+
+- **2026-08-09** — Prompt positioning: user hand-fixed the exact placement themselves in
+  `src/main.rs` (this session didn't touch that code) and considers it resolved for now. They
+  flagged a heads-up: they expect this positioning approach may need rework once S2 (the
+  arg-entry stage, which adds a doc-hub panel *below* the prompt per docs/SCOPE.md §5.2) is
+  implemented, since a widget appearing below the prompt is a new wrinkle for a layout that
+  currently only accounts for the list growing *above* it. Worth revisiting at that point rather
+  than assuming the current anchoring scheme just extends cleanly.
+
+  Separately, new feedback applied this round: monospace font throughout; result list order
+  reversed (closest match at the bottom, nearest the prompt, least relevant scrolled furthest
+  up); and a trial remap of `Tab` to move the selection up instead of down. Implemented in
+  `src/main.rs`: `font-family: monospace` added to the `window`/`entry`/`list row` CSS rules;
+  `refilter` now appends rows in reverse (`top.iter().rev()`), defaults selection to the last
+  (bottom) row, and scrolls to the bottom via `glib::idle_add_local_once` (deferred so it runs
+  after GTK lays out the new rows and `vadjustment().upper()` is accurate); the key handler
+  splits `Tab` out from the `Down` case into its own arm mapped to `-1` (up), leaving
+  `Up`/`Shift-Tab`/`Ctrl-n`/`Ctrl-p` untouched.
+
+- **2026-08-09** — Confirmed happy with the Tab/Shift-Tab pairing (Tab up, Shift-Tab down,
+  opposite of Up/Down). New feedback: a stray gap appears between the prompt and the selected
+  item specifically when the list has exactly one match, and disappears with two or more.
+  Best-effort diagnosis (not verified by running the app — see feedback_dont_run_app in agent
+  memory): GTK's `GtkScrolledWindow` reserves the scrollbar's own minimum size as part of its
+  minimum height even under `propagate_natural_height`/`min_content_height(0)`, and even though
+  nothing is ever drawn there (overlay scrolling). That floor sits above a single row's natural
+  height but below two rows', matching the reported threshold. Fix applied in `src/main.rs`:
+  set both scrollbar policies on the `ScrolledWindow` to `PolicyType::Never` — scrolling still
+  works (it's entirely adjustment-driven via `scroll_to_index`/keyboard, never a visible bar), but
+  the scrollbar's minimum-size contribution should no longer apply. Needs confirmation from the
+  user that this actually fixed it, since the root cause wasn't directly observed.
+
+- **2026-08-09** — S2 (doc hub / Alt-h capture) implemented, gated on a cursor-position stage
+  rule (`stage_for` in `src/main.rs`) that got the boundary wrong: it treated the cursor sitting
+  immediately *after* the separating space as still "S1", requiring one more keystroke into the
+  args before flipping to the doc hub. Feedback: don't reason about it as a cursor offset at
+  all — the intuitive rule is "the fzf list shows only when a character typed right now would be
+  part of the search query." Fixed in `src/main.rs` by tightening the boundary from `cursor <=
+  space_char_idx + 1` to `cursor <= space_char_idx`, so typing the space itself now immediately
+  flips to the doc hub instead of one keystroke later. Also corrected the stale open-question
+  answer in docs/SCOPE.md §6 that had originally specified the wrong (off-by-one) boundary.
+  (A follow-up defensive change deferring the `changed`-signal stage check to idle, made while
+  chasing a report that turned out to be the user running a stale build, was reverted — the
+  synchronous version was never actually broken.)
+
+- **2026-08-09** — Doc hub feedback: it needs to be scrollable with the window height capped
+  (previously it could grow unbounded for long captured `--help` output — `propagate_natural_height`
+  doesn't reliably cap a wrapping `TextView`'s natural height, unlike the simple single-line-label
+  search list it was copied from), and it must show the top of the document initially, not
+  wherever a stale scroll position or GTK's scroll-to-cursor behavior leaves it. Fixed in
+  `src/main.rs`: `doc_scroller` now uses a fixed `min_content_height == max_content_height ==
+  MAX_LIST_HEIGHT_PX` (no `propagate_natural_height`) instead of shrink-to-fit, sidestepping that
+  negotiation entirely — unlike the search list, the doc hub is always this height when shown, not
+  sized to content. New `set_doc_content` helper centralizes loading text into the hub: it resets
+  the buffer's insertion mark to the start (so TextView's own scroll-to-cursor lands at the top,
+  not wherever `set_text` left the mark) and resets the scroll adjustment to 0 as a backstop.
+
+  **Superseded same day, see next entry** — this diagnosis/fix didn't work; dropping
+  `propagate_natural_height` also disabled `max_content_height` (per its own docs, that property
+  is only honored when `propagate_natural_height` is true), so the cap was removed entirely
+  rather than fixed, and the window grew even further off-screen.
+
+- **2026-08-09** — Doc hub still not capped after the previous fix — user reported the height
+  still didn't match the fzf list's cap, nothing was scrollable, and only the *bottom* of the
+  help output was visible with the rest off-screen. Root cause: `GtkTextView` is a
+  height-for-width widget, and it never had an explicit width to wrap against (no `hexpand`, no
+  `width_request`) — so its natural-height measurement was likely running against a
+  collapsed/unconstrained width, wrapping every word onto its own line and producing a wildly
+  oversized natural height. That, not the cap mechanism, was the actual bug; removing
+  `propagate_natural_height` in the previous entry addressed the wrong layer and made it worse
+  by disabling `max_content_height` too (see supersession note above). Fixed in `src/main.rs`:
+  `doc_view` now has `hexpand(true)` and `width_request(WINDOW_WIDTH_PX)` so wrapping is computed
+  against the real fixed prompt width from the start; `doc_scroller` is back to
+  `propagate_natural_height(true)` + `min_content_height(0)` + `max_content_height(MAX_LIST_HEIGHT_PX)`,
+  i.e. configured identically to the search list's `scroller` (same cap, same shrink-to-fit
+  behavior, same no-visible-scrollbar policy) rather than a bespoke fixed-height variant.
