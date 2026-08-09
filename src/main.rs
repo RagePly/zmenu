@@ -151,18 +151,27 @@ fn build_ui(app: &Application) {
     // No list is shown at all until there are matches (refilter toggles
     // visibility). propagate_natural_height + max_content_height makes the
     // scroller shrink to fit however many rows there are, capped at
-    // MAX_LIST_HEIGHT_PX, instead of always reserving full-list space.
-    // Scrollbars are always off (scrolling is driven
-    // entirely by scroll_to_index/keyboard, never a visible bar) — with a
-    // policy of Automatic, GTK reserves the scrollbar's own minimum size as
-    // part of the scroller's minimum height even though nothing is drawn,
-    // which showed up as a stray gap above the prompt specifically when the
-    // single-row list's natural height fell below that floor.
+    // MAX_LIST_HEIGHT_PX.
+    //
+    // vscrollbar_policy must be Automatic, not Never: per
+    // gtk_scrolled_window_measure(), Never makes GTK size to fit ALL child
+    // content unconditionally, ignoring min/max-content-height entirely —
+    // that clamp is only honored when the policy allows an actual
+    // scrollbar. This used to be Never (to avoid a stray minimum-size gap
+    // Automatic reserves for the scrollbar chrome even when nothing's
+    // drawn — see docs/STYLE.md), which was harmless back when the list was
+    // capped to MAX_RESULTS rows and so never had enough content to expose
+    // it. Now that every match is kept (all of them selectable, see
+    // move_selection), an uncapped list would grow the window past the
+    // screen exactly like the doc hub did — same root cause, same fix.
+    // Scrolling past the cap is keyboard-driven (arrows/Tab/etc, see
+    // scroll_to_index), not a scroll wheel, so the scrollbar itself is
+    // mostly a visual affordance.
     let scroller = gtk::ScrolledWindow::builder()
         .child(&list_box)
         .vexpand(false)
         .hscrollbar_policy(gtk::PolicyType::Never)
-        .vscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
         .propagate_natural_height(true)
         .min_content_height(0)
         .max_content_height(MAX_LIST_HEIGHT_PX)

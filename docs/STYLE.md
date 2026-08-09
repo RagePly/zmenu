@@ -166,3 +166,12 @@ supersession so the history stays legible.
   to change — capping *visibility* while keeping *all* rows selectable was already what they did,
   it was only the row list itself that was wrongly pre-truncated. Not yet tested against a large
   real match count.
+
+  **Follow-up bug, same branch**: once matches weren't pre-truncated, the window itself stopped
+  being capped — it grew to fit however many rows there were, same failure mode as the doc hub's
+  `vscrollbar_policy(Never)` bug (see the 2026-08-09 entries above under S2). S1's `scroller` had
+  the same setting, for the same historical reason (avoid the scrollbar-chrome minimum-size gap)
+  — harmless while the list was pre-truncated to `MAX_RESULTS`, exposed once it wasn't. Fixed by
+  the same change: `vscrollbar_policy(Automatic)` instead of `Never`, so `min/max-content-height`
+  is actually honored. Scrolling past the cap is keyboard-only here (arrows/Tab/Ctrl-n·p, not a
+  scroll wheel) — the resulting scrollbar is mostly a visual affordance, not the input mechanism.
