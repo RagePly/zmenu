@@ -18,7 +18,9 @@ supersession so the history stays legible.
     both the base and selected row backgrounds.
 - **Result list sizing/visibility**: no list at all while the query is empty. Once typing
   starts, the list shrinks/grows to fit however many matches there are (no fixed-height empty
-  space), capped at `MAX_RESULTS` rows.
+  space). The *visible* window is capped at `MAX_LIST_HEIGHT_PX`, scrolling for the rest — but
+  all matches are kept and cyclable regardless of count (no `MAX_RESULTS`-style row cap; see Log,
+  2026-08-09 "cycle through all matches").
 - **Prompt position**: the prompt (entry) must stay fixed on screen regardless of how tall the
   result list above it currently is — the list grows/shrinks without displacing the prompt.
   Position must be computed from the actual monitor size (queried via GDK at runtime), not a
@@ -39,6 +41,11 @@ supersession so the history stays legible.
   separating space. Typing the space itself immediately switches to the doc hub (S2); there is
   no "still on the space" grace position. Don't describe/implement this in terms of raw cursor
   offsets — think "would the next typed char be part of the query."
+- **Cycling reaches every match, not just the visible ones**: with e.g. 1000 matches, arrow/Tab
+  cycling must go through all 1000 before wrapping, even though only `MAX_LIST_HEIGHT_PX`'s
+  worth is ever visible at once (scrolling reveals the rest). Selection count and visible-row
+  count are two different things — don't reintroduce a cap that conflates them (this is what
+  `MAX_RESULTS` did before it was removed).
 
 ## Log
 
@@ -145,3 +152,17 @@ supersession so the history stays legible.
   `propagate_natural_height(true)` + `min_content_height(0)` + `max_content_height(MAX_LIST_HEIGHT_PX)`,
   i.e. configured identically to the search list's `scroller` (same cap, same shrink-to-fit
   behavior, same no-visible-scrollbar policy) rather than a bespoke fixed-height variant.
+
+- **2026-08-09 (S1, branch `s1-full-cycle` off `main`)** — Bug found while using the finished doc
+  hub feature: cycling through S1's fuzzy-match list wraps around after only `MAX_RESULTS` (20)
+  items, even with far more real matches (e.g. 1000). Selection should cycle through *every*
+  match before wrapping; only the on-screen *visible* window should be capped. `MAX_RESULTS` had
+  conflated the two — `refilter`'s `.take(MAX_RESULTS)` capped the actual match/row list, not
+  just what's rendered on screen at once, so `move_selection`'s wraparound (driven by that same
+  list's length) never saw the rest. Fixed in `src/main.rs`: removed `.take(MAX_RESULTS)` and the
+  now-unused `MAX_RESULTS` constant entirely; `refilter` keeps every match. `MAX_LIST_HEIGHT_PX`
+  (shrink-to-fit cap on the `ScrolledWindow`) and `scroll_to_index`'s scrolloff logic already
+  operate on the true row count/height regardless of how many rows there are, so they didn't need
+  to change — capping *visibility* while keeping *all* rows selectable was already what they did,
+  it was only the row list itself that was wrongly pre-truncated. Not yet tested against a large
+  real match count.

@@ -11,13 +11,13 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 const APP_ID: &str = "dev.zmenu.Zmenu";
-const MAX_RESULTS: usize = 20;
 /// Window width (px). Fixed, and used below to compute the left margin that
 /// centers the window horizontally — see `monitor_anchor_margins`.
 const WINDOW_WIDTH_PX: i32 = 640;
-/// Cap on how tall the result list is allowed to grow (px) — roughly
-/// MAX_RESULTS rows at the current row height/padding. The list otherwise
-/// shrinks to fit however many matches there are.
+/// Cap on how tall the result list is allowed to grow (px). All matches are
+/// selectable/cyclable regardless of count (§ move_selection) — this only
+/// caps how much of the list is visible at once, scrolling for the rest;
+/// the list otherwise shrinks to fit when there are few matches.
 const MAX_LIST_HEIGHT_PX: i32 = 600;
 /// Rough height of the entry row alone (px), used with MAX_LIST_HEIGHT_PX to
 /// estimate the window's height at its largest (list fully expanded), so
@@ -151,8 +151,8 @@ fn build_ui(app: &Application) {
     // No list is shown at all until there are matches (refilter toggles
     // visibility). propagate_natural_height + max_content_height makes the
     // scroller shrink to fit however many rows there are, capped at
-    // MAX_LIST_HEIGHT_PX (~MAX_RESULTS rows), instead of always reserving
-    // full-list space. Scrollbars are always off (scrolling is driven
+    // MAX_LIST_HEIGHT_PX, instead of always reserving full-list space.
+    // Scrollbars are always off (scrolling is driven
     // entirely by scroll_to_index/keyboard, never a visible bar) — with a
     // policy of Automatic, GTK reserves the scrollbar's own minimum size as
     // part of the scroller's minimum height even though nothing is drawn,
@@ -265,7 +265,10 @@ fn refilter(
     }
 
     // (name, indices of chars in `name` that matched `query`, for highlighting)
-    // Nothing typed yet -> no list at all, per docs/STYLE.md.
+    // Nothing typed yet -> no list at all, per docs/STYLE.md. All matches are
+    // kept (not capped) so cycling can reach every one of them, even with
+    // hundreds/thousands of matches — only MAX_LIST_HEIGHT_PX's visible
+    // window is capped, not the underlying match/row count.
     let top: Vec<(String, Vec<usize>)> = if query.is_empty() {
         Vec::new()
     } else {
@@ -281,7 +284,6 @@ fn refilter(
         scored.sort_by(|a, b| b.0.cmp(&a.0));
         scored
             .into_iter()
-            .take(MAX_RESULTS)
             .map(|(_, c, indices)| (c.clone(), indices))
             .collect()
     };
