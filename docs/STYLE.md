@@ -153,6 +153,24 @@ supersession so the history stays legible.
   i.e. configured identically to the search list's `scroller` (same cap, same shrink-to-fit
   behavior, same no-visible-scrollbar policy) rather than a bespoke fixed-height variant.
 
+  **Superseded, see next entry** — still didn't work. Turns out `propagate-natural-height` +
+  `max-content-height` genuinely doesn't work with a `GtkTextView` child; this is a confirmed
+  upstream GTK bug, not a config mistake:
+  [gitlab.gnome.org/GNOME/gtk/-/issues/3515](https://gitlab.gnome.org/GNOME/gtk/-/issues/3515).
+  All three attempts above were chasing a mechanism that was never going to work for this child
+  type, which is also why the search list (plain, non-wrapping `Label` rows — unaffected by the
+  bug) was fine with the exact same properties the whole time.
+
+- **2026-08-09** — Rebuilt S2 (doc hub + Alt-h) from scratch on branch `s2/doc-hub-alt-h` off the
+  committed S1 baseline, now that the real root cause above is confirmed. `src/main.rs`'s
+  `set_doc_content` no longer uses `propagate-natural-height`/`max-content-height` on
+  `doc_scroller` at all — instead it calls `doc_view.measure(Orientation::Vertical,
+  WINDOW_WIDTH_PX)` to get the buffer's natural height at the fixed prompt width, clamps it to
+  `MAX_LIST_HEIGHT_PX` itself, and sets that as `doc_scroller`'s `size_request` directly,
+  sidestepping the buggy negotiation path entirely. `doc_view` keeps `hexpand(true)` +
+  `width_request(WINDOW_WIDTH_PX)` from the previous attempt (harmless, and gives `measure()` a
+  consistent width to agree with). Not yet confirmed by the user against a running build.
+
 - **2026-08-09 (S1, branch `s1-full-cycle` off `main`)** — Bug found while using the finished doc
   hub feature: cycling through S1's fuzzy-match list wraps around after only `MAX_RESULTS` (20)
   items, even with far more real matches (e.g. 1000). Selection should cycle through *every*

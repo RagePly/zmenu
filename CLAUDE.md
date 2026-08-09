@@ -19,17 +19,22 @@ update "Current rules" to match, rather than only applying it in code.
 ## Status
 
 S1 (app-search stage) is implemented in Rust with GTK4 + gtk4-layer-shell —
-see `src/main.rs` — and is the current git baseline (see below).
+see `src/main.rs`. Committed on `main` as the known-good baseline to fall
+back to if a feature branch goes sideways (see below).
 
-A first S2 attempt (cursor-driven Search/Args stage switch, Alt-h
-capture-to-doc-hub in `src/doc_hub.rs`) was built and then reverted to get
-back to a known-good, committed S1 checkpoint after a doc-hub sizing bug
-turned into an unproductive multi-round bughunt. The design decisions from
-that attempt are still recorded in docs/STYLE.md's log and docs/SCOPE.md §6
-even though the code is gone — reuse them rather than re-deriving when S2
-work resumes, but expect the doc-hub sizing approach specifically to need a
-different technique than what was tried before (see the two superseded
-STYLE.md entries on that).
+S2 (cursor-driven Search/Args stage switch, Alt-h capture-to-doc-hub) is
+being built on branch `s2/doc-hub-alt-h`. A first attempt on this feature
+was built directly on `main`, ran into an unproductive multi-round bughunt
+over the doc hub's height not being capped, and was reverted wholesale to
+get back to the S1 checkpoint rather than keep hand-unwinding it — that's
+why `main` was made a real git baseline. The root cause was eventually
+found (confirmed upstream GTK bug, `GtkScrolledWindow`'s
+`propagate-natural-height`/`max-content-height` doesn't work with a
+`GtkTextView` child — see docs/STYLE.md's log for the citation) and this
+branch's implementation works around it by measuring and capping the doc
+hub's height manually instead of relying on that mechanism. Not yet
+confirmed working against a running build — see docs/STYLE.md's latest log
+entry.
 
 ## Version control
 

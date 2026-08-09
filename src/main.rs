@@ -1,4 +1,5 @@
 mod apps;
+mod doc_hub;
 
 use fuzzy_matcher::skim::SkimMatcherV2;
 use fuzzy_matcher::FuzzyMatcher;
@@ -14,10 +15,14 @@ const APP_ID: &str = "dev.zmenu.Zmenu";
 /// Window width (px). Fixed, and used below to compute the left margin that
 /// centers the window horizontally — see `monitor_anchor_margins`.
 const WINDOW_WIDTH_PX: i32 = 640;
-/// Cap on how tall the result list is allowed to grow (px). All matches are
-/// selectable/cyclable regardless of count (§ move_selection) — this only
-/// caps how much of the list is visible at once, scrolling for the rest;
-/// the list otherwise shrinks to fit when there are few matches.
+/// Height cap (px), shared by the two panels that alternate above the
+/// prompt. All matches in the search list are selectable/cyclable
+/// regardless of count (§ move_selection) — this only caps how much of the
+/// list is visible at once, via GTK's propagate-natural-height/
+/// max-content-height mechanism, scrolling for the rest. The doc hub can't
+/// rely on that mechanism for a wrapping TextView child (see
+/// `set_doc_content`) and clamps manually to this same constant instead, so
+/// the two stay capped identically.
 const MAX_LIST_HEIGHT_PX: i32 = 600;
 /// Rough height of the entry row alone (px), used with MAX_LIST_HEIGHT_PX to
 /// estimate the window's height at its largest (list fully expanded), so
@@ -72,6 +77,12 @@ list row:selected {
     color: #ffffff;
     font-weight: bold;
 }
+
+textview, textview text {
+    background-color: #3c3836;
+    color: #ffffff;
+    font-family: monospace;
+}
 "#;
 
 fn main() -> glib::ExitCode {
@@ -103,6 +114,100 @@ fn monitor_anchor_margins() -> (i32, i32) {
     let margin_left = ((monitor_width - WINDOW_WIDTH_PX) / 2).max(0);
     let margin_bottom = ((monitor_height - ENTRY_HEIGHT_ESTIMATE_PX) / 2).max(0);
     (margin_left, margin_bottom)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// Fuzzy-finding the program on PATH (docs/SCOPE.md §5.1 S1).
+    Search,
+    /// Editing args for an already-chosen program; the doc hub is shown
+    /// instead of the search list (§5.1 S2).
+    Args,
+}
+
+/// The program-name token: everything before the first space, or the whole
+/// string if there isn't one yet.
+fn program_name(text: &str) -> &str {
+    text.split(' ').next().unwrap_or("")
+}
+
+/// Which stage the prompt is in: Search iff a character typed right now
+/// would land *inside the program-name token* (i.e. the cursor is at or
+/// before the separating space, not past it) — so it's exactly the range of
+/// cursor positions where typing extends the search query. Anywhere past
+/// the space, into the args, is Args. See docs/STYLE.md.
+fn stage_for(text: &str, cursor: i32) -> Stage {
+    match text.find(' ') {
+        None => Stage::Search,
+        Some(byte_idx) => {
+            let space_char_idx = text[..byte_idx].chars().count() as i32;
+            if cursor <= space_char_idx {
+                Stage::Search
+            } else {
+                Stage::Args
+            }
+        }
+    }
+}
+
+/// Loads `content` into the doc hub, scrolls to the top, and caps the
+/// hub's height to match the search list's `MAX_LIST_HEIGHT_PX`.
+///
+/// The obvious way to get that cap — `ScrolledWindow`'s
+/// `propagate-natural-height` + `max-content-height` — doesn't reliably
+/// work for a wrapping `TextView` child; it's a confirmed upstream GTK bug
+/// (https://gitlab.gnome.org/GNOME/gtk/-/issues/3515), which is also why
+/// the search list (whose rows are plain non-wrapping `Label`s, unaffected
+/// by that bug) can just use it directly and the doc hub can't. Instead,
+/// this measures the buffer's natural height at the fixed prompt width and
+/// sets an explicit `size_request`, clamped to the cap — sidestepping that
+/// negotiation path entirely.
+fn set_doc_content(
+    doc_view: &gtk::TextView,
+    doc_buffer: &gtk::TextBuffer,
+    doc_scroller: &gtk::ScrolledWindow,
+    content: &str,
+) {
+    doc_buffer.set_text(content);
+    doc_buffer.place_cursor(&doc_buffer.start_iter());
+    doc_scroller.vadjustment().set_value(0.0);
+
+    let (_, natural_height, _, _) = doc_view.measure(gtk::Orientation::Vertical, WINDOW_WIDTH_PX);
+    doc_scroller.set_size_request(-1, natural_height.min(MAX_LIST_HEIGHT_PX));
+}
+
+/// Refreshes whichever of the search list / doc hub the current stage calls
+/// for, and hides the other one.
+fn update_view(
+    entry: &gtk::Entry,
+    candidates: &[String],
+    list_box: &gtk::ListBox,
+    scroller: &gtk::ScrolledWindow,
+    shown: &RefCell<Vec<String>>,
+    doc_view: &gtk::TextView,
+    doc_buffer: &gtk::TextBuffer,
+    doc_scroller: &gtk::ScrolledWindow,
+) {
+    let text = entry.text();
+    match stage_for(&text, entry.position()) {
+        Stage::Search => {
+            doc_scroller.set_visible(false);
+            refilter(program_name(&text), candidates, list_box, scroller, shown, entry);
+        }
+        Stage::Args => {
+            scroller.set_visible(false);
+            let program = program_name(&text);
+            let content = doc_hub::load_cached_help(program).unwrap_or_else(|| {
+                format!(
+                    "No documentation captured yet for `{program}`.\n\n\
+                     Type its help flags (e.g. --help) after the program name, \
+                     then press Alt-h to capture and save the output here."
+                )
+            });
+            set_doc_content(doc_view, doc_buffer, doc_scroller, &content);
+            doc_scroller.set_visible(true);
+        }
+    }
 }
 
 fn load_css() {
@@ -170,10 +275,36 @@ fn build_ui(app: &Application) {
         .visible(false)
         .build();
 
+    // Doc hub (S2): read-only, shown instead of the search list once the
+    // cursor moves past the program name into its args — see `update_view`.
+    // Height is capped manually in `set_doc_content`, not via
+    // ScrolledWindow's usual mechanism — see that function's doc comment.
+    let doc_buffer = gtk::TextBuffer::new(None::<&gtk::TextTagTable>);
+    let doc_view = gtk::TextView::builder()
+        .buffer(&doc_buffer)
+        .editable(false)
+        .cursor_visible(false)
+        .wrap_mode(gtk::WrapMode::WordChar)
+        .hexpand(true)
+        .width_request(WINDOW_WIDTH_PX)
+        .left_margin(8)
+        .right_margin(8)
+        .top_margin(4)
+        .bottom_margin(4)
+        .build();
+    let doc_scroller = gtk::ScrolledWindow::builder()
+        .child(&doc_view)
+        .vexpand(false)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .visible(false)
+        .build();
+
     let entry = gtk::Entry::builder().placeholder_text("Run...").build();
 
     let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
     container.append(&scroller);
+    container.append(&doc_scroller);
     container.append(&entry);
     window.set_child(Some(&container));
 
@@ -182,15 +313,60 @@ fn build_ui(app: &Application) {
     // index without re-parsing widgets.
     let shown: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
 
-    refilter("", &candidates, &list_box, &scroller, &shown, &entry);
+    update_view(
+        &entry,
+        &candidates,
+        &list_box,
+        &scroller,
+        &shown,
+        &doc_view,
+        &doc_buffer,
+        &doc_scroller,
+    );
 
     entry.connect_changed({
         let candidates = candidates.clone();
         let list_box = list_box.clone();
         let scroller = scroller.clone();
         let shown = shown.clone();
+        let doc_view = doc_view.clone();
+        let doc_buffer = doc_buffer.clone();
+        let doc_scroller = doc_scroller.clone();
         move |entry| {
-            refilter(&entry.text(), &candidates, &list_box, &scroller, &shown, entry);
+            update_view(
+                entry,
+                &candidates,
+                &list_box,
+                &scroller,
+                &shown,
+                &doc_view,
+                &doc_buffer,
+                &doc_scroller,
+            );
+        }
+    });
+
+    // Cursor can move (arrows, Home/End, click) without the text changing —
+    // that alone can flip Search<->Args, so it needs its own hook.
+    entry.connect_notify_local(Some("cursor-position"), {
+        let candidates = candidates.clone();
+        let list_box = list_box.clone();
+        let scroller = scroller.clone();
+        let shown = shown.clone();
+        let doc_view = doc_view.clone();
+        let doc_buffer = doc_buffer.clone();
+        let doc_scroller = doc_scroller.clone();
+        move |entry, _pspec| {
+            update_view(
+                entry,
+                &candidates,
+                &list_box,
+                &scroller,
+                &shown,
+                &doc_view,
+                &doc_buffer,
+                &doc_scroller,
+            );
         }
     });
 
@@ -202,18 +378,35 @@ fn build_ui(app: &Application) {
         let scroller = scroller.clone();
         let entry = entry.clone();
         let shown = shown.clone();
+        let doc_view = doc_view.clone();
+        let doc_buffer = doc_buffer.clone();
+        let doc_scroller = doc_scroller.clone();
         move |_controller, keyval, _keycode, state| {
             let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+            let alt = state.contains(gdk::ModifierType::ALT_MASK);
             match keyval {
                 gdk::Key::Escape => {
                     app.quit();
                     glib::Propagation::Stop
                 }
                 gdk::Key::Return | gdk::Key::KP_Enter => {
-                    if let Some(cmd) = selected_or_typed(&list_box, &entry) {
+                    let stage = stage_for(&entry.text(), entry.position());
+                    if let Some(cmd) = selected_or_typed(stage, &list_box, &entry) {
                         launch(&cmd);
                     }
                     app.quit();
+                    glib::Propagation::Stop
+                }
+                // Alt-h: run whatever's currently typed (e.g. `git --help`),
+                // capture its stdout, save it, and show it in the doc hub —
+                // regardless of cursor position, since invoking this is an
+                // explicit request to see the result. docs/SCOPE.md §5.3.
+                gdk::Key::h if alt => {
+                    if let Some(text) = doc_hub::capture_help(&entry.text()) {
+                        set_doc_content(&doc_view, &doc_buffer, &doc_scroller, &text);
+                        scroller.set_visible(false);
+                        doc_scroller.set_visible(true);
+                    }
                     glib::Propagation::Stop
                 }
                 gdk::Key::Down => {
@@ -422,22 +615,32 @@ fn scroll_to_index(scroller: &gtk::ScrolledWindow, index: i32, len: usize) {
     adj.set_value(new_value.clamp(0.0, upper - page_size));
 }
 
-fn selected_or_typed(list_box: &gtk::ListBox, entry: &gtk::Entry) -> Option<String> {
-    if let Some(row) = list_box.selected_row() {
-        if let Some(label) = row.child().and_then(|w| w.downcast::<gtk::Label>().ok()) {
-            return Some(label.text().to_string());
+/// The command to launch on Enter. In `Search` stage, prefers the selected
+/// fuzzy-match row (falling back to whatever's typed if none); in `Args`
+/// stage, a list row selected earlier is stale (the list isn't even shown
+/// anymore) so it's ignored in favor of the full typed command + args.
+fn selected_or_typed(stage: Stage, list_box: &gtk::ListBox, entry: &gtk::Entry) -> Option<String> {
+    if stage == Stage::Search {
+        if let Some(row) = list_box.selected_row() {
+            if let Some(label) = row.child().and_then(|w| w.downcast::<gtk::Label>().ok()) {
+                return Some(label.text().to_string());
+            }
         }
     }
     let text = entry.text().to_string();
     (!text.trim().is_empty()).then_some(text)
 }
 
-fn launch(cmd: &str) {
-    let cmd = cmd.trim();
-    if cmd.is_empty() {
+/// Splits `command_line` on whitespace (no shell involved — no
+/// globbing/pipes/quoting) and spawns it directly, so typed args are
+/// actually passed to the program instead of becoming part of a single
+/// (nonexistent) binary name.
+fn launch(command_line: &str) {
+    let mut parts = command_line.split_whitespace();
+    let Some(program) = parts.next() else {
         return;
-    }
-    if let Err(err) = std::process::Command::new(cmd).spawn() {
-        eprintln!("zmenu: failed to launch `{cmd}`: {err}");
+    };
+    if let Err(err) = std::process::Command::new(program).args(parts).spawn() {
+        eprintln!("zmenu: failed to launch `{command_line}`: {err}");
     }
 }
