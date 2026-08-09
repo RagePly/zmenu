@@ -80,6 +80,8 @@ Transitions:
 
 ```
 ┌───────────────────────────────┐
+│ doc title (the command used)  │  ← e.g. "pacman -Q --help"; red if stale (§5.5)
+├───────────────────────────────┤  ← hline, same font size as title/body
 │ documentation hub             │  ← rendered man page, or saved --help output
 ├───────────────────────────────┤
 │ > prompt (app name + args)    │
@@ -89,7 +91,8 @@ Transitions:
 ```
 
 The doc hub only ever shows content relevant to the command currently in the prompt — it is not a
-general-purpose doc browser.
+general-purpose doc browser. See §5.5 for how "relevant" is picked when multiple docs exist for
+the same program.
 
 ### 5.3 Keybindings
 
@@ -113,7 +116,64 @@ If any keybindings is missing, think about what emacs would do.
 - `Alt-h` captured output is persisted to disk so it can be reused as a documentation source. Suggest an
   XDG-compliant path — `$XDG_DATA_HOME/zmenu` (typically `~/.local/share/zmenu`) — rather than the literal
   `~/.local/zmenu` mentioned earlier, to follow the same convention other CLI/GUI tools use for user data.
-- One cache entry per command (at least: man page text if found, plus zero or more saved `--help` captures).
+- Multiple cache entries per program, keyed on the *args prefix* used to capture them — see §5.5. (Man
+  page text, once implemented, is a separate, single per-program entry — it isn't keyed on args, since a
+  man page isn't captured per-subcommand the way `--help` output is.)
+
+### 5.5 Doc Hub: Multiple Docs Per Program
+
+Different subcommands of the same program have different `--help` output (`pacman -S --help` vs.
+`pacman -Q --help`), so a single per-program doc isn't enough — the doc hub needs to hold several
+docs per program, pick a sensible one by default as you type, and let you cycle through the rest.
+
+**Key derivation.** When `Alt-h` captures a command line, split it on whitespace into tokens
+`[program, arg1, arg2, ..., argN]` (`N >= 0`):
+- If there are 2+ tokens, the **key** is every token except the last (`[program, arg1, ..., argN-1]`);
+  the dropped last token is assumed to be the help invocation itself (`--help`, `-h`, `help`, ...) and
+  isn't part of the key.
+- If there's only 1 token (just the program, e.g. capturing bare `pacman` with nothing else typed),
+  the key is `[program]` — nothing is dropped, since there's no separate "help token" to remove.
+- Examples: `pacman -S --help` → key `[pacman, -S]`. `pacman -Q --help` → key `[pacman, -Q]`.
+  `pacman --help` → key `[pacman]`.
+
+**Storage.** Generalizes the existing `$XDG_DATA_HOME/zmenu/<program>/help.txt` layout (§5.4) by
+nesting one directory level per extra key token: `.../zmenu/<program>/<arg1>/.../<argN-1>/help.txt`.
+A key of just `[program]` still lands at `.../zmenu/<program>/help.txt`, so this is backwards
+compatible with docs already captured before this feature. Each `help.txt` also needs the *exact*
+command line it was captured with (see "Title" below) — store it as the file's first line, blank
+line, then the captured stdout, rather than a separate sidecar file.
+
+**Which doc is shown by default.** While in S2, look at all docs saved under the current program
+and compare each one's key against the tokens currently typed after the program name:
+- A saved key is a **candidate** if it's a prefix of the currently-typed args (token-for-token,
+  in order). E.g. typed `pacman -Q abc` → tokens after program are `[-Q, abc]` → key `[-Q]` is a
+  prefix (candidate), key `[-S]` is not.
+- If there are candidates, show the one with the **longest** key (most specific match wins).
+- If there are no candidates but the program has at least one saved doc, show *some* doc anyway
+  (see "Title" below for why) rather than falling back to the empty-state placeholder — falling
+  back to whichever doc is currently selected by cycling (§ below) if one is, otherwise the first
+  doc for the program in cycle order.
+- Only show the "no documentation captured yet" placeholder (already implemented) when the
+  program has *zero* saved docs at all.
+- Re-run this selection (candidates → longest-prefix, discarding any manual cycle override) every
+  time the typed args change — same principle as S1's selection resetting on every keystroke.
+
+**Title / header.** The doc hub gets a one-line header above the existing scrollable content,
+separated by a horizontal rule, same font size as the body (not a bigger "heading" style):
+- Text: the exact command line the shown doc was captured with (the first line of its `help.txt`,
+  per "Storage" above) — e.g. `pacman -Q --help`.
+- Color: normal (matches body text) when the shown doc's key *is* a prefix of the currently-typed
+  args (a "live" match). **Red** when it's shown despite not being a prefix match — i.e. the
+  fallback case above, such as having only captured `docker build --help` and no `docker --help`,
+  then typing `docker image ls`: the `docker build` doc is still shown (better than nothing) but
+  flagged red since it doesn't actually apply to what's currently typed.
+
+**Cycling.** `Ctrl-Shift-Left` / `Ctrl-Shift-Right` (already listed in §5.3) cycle through *all*
+saved docs for the current program (not just prefix candidates) — man page first once that
+exists (per the existing open-question answer), then the args-keyed docs in some deterministic
+order (alphabetical by key is the simplest default; revisit if that's not intuitive once there
+are enough docs to notice). Manually cycling overrides the automatic longest-prefix selection
+until the typed args change again, at which point automatic selection takes back over.
 
 ## 6. Open Questions
 
@@ -131,4 +191,9 @@ If any keybindings is missing, think about what emacs would do.
 - Fuzzy-match scope: `PATH` binaries only, or also `.desktop` entries (for GUI apps with names that differ
   from their binary)? Answer: my current setup does not use .desktop. Leave this as a future goal.
 - X11 fallback: is best-effort XWayland behavior (see §4) acceptable, or should X11 be dropped to a non-goal? Answer: X11 can be dropped.
+- (2026-08-09, §5.5) When no saved doc for the program is a prefix of the currently-typed args, which
+  one is shown (red-titled) by default? Answer: prefer an active cycle selection if one exists, else
+  the first doc in cycle order.
+- (2026-08-09, §5.5) Cycle order for args-keyed docs (man page aside, once that exists)? Answer:
+  alphabetical by key.
 
