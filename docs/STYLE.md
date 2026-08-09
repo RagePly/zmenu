@@ -175,3 +175,37 @@ supersession so the history stays legible.
   the same change: `vscrollbar_policy(Automatic)` instead of `Never`, so `min/max-content-height`
   is actually honored. Scrolling past the cap is keyboard-only here (arrows/Tab/Ctrl-n·p, not a
   scroll wheel) — the resulting scrollbar is mostly a visual affordance, not the input mechanism.
+
+- **2026-08-09 (S1, branch `s1-click-to-select` off `main`)** — Both bugs above confirmed fixed
+  and merged. New feedback: clicking a command in the result list should commit it into the
+  prompt (replacing whatever's typed), same as if it had been typed out — not launch it directly.
+  Implemented in `src/main.rs`: each row's `Label` gets a `GtkGestureClick`
+  (`connect_released`) that sets the entry's text to that row's command, moves the cursor to the
+  end (so args can be typed straight after, matching the existing space-triggers-S2 flow), and
+  re-grabs focus on the entry. `refilter` now takes `entry` to wire this up per row.
+
+- **2026-08-09 (S1, same branch)** — The single-match gap bug (originally fixed by using
+  `vscrollbar_policy(Never)`, see the earlier 2026-08-09 "scroll-follow" entry) came back —
+  expected, since the very next fix in this log switched `scroller` to `Automatic` to fix the
+  window-height cap, and those two fixes turned out to directly conflict: `Never` avoids the gap
+  but breaks the cap for long lists; `Automatic` fixes the cap but reintroduces the gap for short
+  ones. Dug into GTK's C source again looking for a real "why", but this time the AI web-fetch
+  summaries contradicted each other and one was internally inconsistent (claimed `CLAMP` of an
+  already-small value against a 0–600 range somehow inflates it, which clamping cannot do) — not
+  trustworthy enough to build a fix on. Went pragmatic instead: `refilter` now flips
+  `scroller`'s `vscrollbar_policy` dynamically per call, `Never` when the row count is
+  conservatively estimated (`ROW_HEIGHT_ESTIMATE_PX = 30`) to fit under `MAX_LIST_HEIGHT_PX`
+  anyway, `Automatic` otherwise. Short lists get the no-gap behavior (and don't need the cap,
+  since they're guaranteed to fit); long lists get the real cap (and can't show a "gap" bug
+  either way, since they already fill/exceed the space). Not a fix for the underlying GTK
+  behavior, just a way to stay on whichever side of it doesn't matter for the current content.
+
+- **2026-08-09 (S1, same branch)** — Padding fix confirmed. New bug on the click-to-select
+  feature: the committed command text showed up with the whole thing text-selected (blue
+  drag-select highlight), not just a plain cursor — different from the fuzzy-match
+  bold/color highlighting, a literal `GtkEditable` selection. Cause: `entry.grab_focus()` in the
+  click handler triggers GTK's default select-all-on-focus behavior for entries, which ran after
+  the `set_position(-1)` call and clobbered it. Fixed in `src/main.rs`: replaced
+  `set_position(-1)` with `entry.select_region(-1, -1)` *after* `grab_focus()` — equal start/end
+  bounds collapses any selection to a plain cursor at the end, and ordering it after grab_focus()
+  is what makes it actually stick.
