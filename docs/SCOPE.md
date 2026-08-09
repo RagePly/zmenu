@@ -114,7 +114,7 @@ the same program.
 | Alt-h | S2 | Run `<command> --help` (or as typed), capture stdout, save it, render it in the doc hub. |
 | CTRL-SHIFT-left/CTRL-SHIFT-right | S2 | Cycle which saved doc (man page vs. saved `--help` output, etc.) is shown in the hub. |
 | up/down or CTRL-n/CTRL-p | S1/S2 | Move selection within the result list / completion list. |
-| Tab/Shift-Tab | S1 | Commit the selected result into the prompt — same as clicking it, not a selection move. |
+| Tab/Shift-Tab | S1 | Commit the selected result into the prompt with a trailing space (drops straight into S2) — same as clicking it, not a selection move. |
 
 If any keybindings is missing, think about what emacs would do.
 

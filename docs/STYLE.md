@@ -37,6 +37,9 @@ supersession so the history stays legible.
   prompt, exactly like clicking it (same `commit_to_prompt` codepath). `Up`/`Down`/`Ctrl-n`/`Ctrl-p`
   remain the only selection-movement keys. No-op in Args stage (a stale `list_box` selection from
   before the space was typed must never leak into the prompt over typed args).
+- **Commit appends a trailing space**: both click and Tab commit with a trailing space after the
+  command name (cursor lands past it), so it drops straight into Args stage (the doc hub) instead
+  of requiring a separate space keystroke afterward.
 - **S1/S2 stage rule (prompt cursor)**: the fzf search list is shown exactly when a character
   typed *right now* would land inside the program-name token — i.e. cursor at or before the
   separating space. Typing the space itself immediately switches to the doc hub (S2); there is
@@ -296,3 +299,10 @@ supersession so the history stays legible.
   the currently-selected row instead of `move_selection`. Guarded to Search stage only — `list_box`
   isn't cleared on the Search→Args transition, only hidden, so an unguarded Tab in Args stage could
   commit a stale pre-space selection over whatever args the user has since typed.
+
+- **2026-08-09 (S1)** — Follow-up: both commit actions (click and Tab) should append a trailing
+  space so committing drops straight into Args stage (the doc hub), rather than leaving the user
+  to type the space themselves. Implemented in `src/main.rs`: `commit_to_prompt` now sets the
+  entry text to `"{name} "` instead of bare `name` — the cursor, placed at the end via
+  `select_region(-1, -1)`, then already sits past the program-name token, so `stage_for` reads it
+  as Args immediately.

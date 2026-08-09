@@ -919,12 +919,15 @@ fn selected_row_text(list_box: &gtk::ListBox) -> Option<String> {
 }
 
 /// Commits `name` into the prompt — clicking a result and pressing Tab on
-/// the selected one both do this. Sets the text, focuses the entry, and
-/// collapses the cursor to a plain one at the end rather than the full-text
-/// selection `grab_focus()` leaves by default (see `select_region`'s call
-/// site ordering below).
+/// the selected one both do this. Appends a trailing space so the cursor
+/// lands past it: per `stage_for`, that's already past the program-name
+/// token, so this drops straight into Args stage (the doc hub) instead of
+/// requiring a separate space keystroke. Sets the text, focuses the entry,
+/// and collapses the cursor to a plain one at the end rather than the
+/// full-text selection `grab_focus()` leaves by default (see
+/// `select_region`'s call site ordering below).
 fn commit_to_prompt(entry: &gtk::Entry, name: &str) {
-    entry.set_text(name);
+    entry.set_text(&format!("{name} "));
     entry.grab_focus();
     // grab_focus() alone leaves the entire text selected (GTK's default
     // focus-in behavior for entries) — select_region with equal bounds
