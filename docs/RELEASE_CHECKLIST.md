@@ -16,3 +16,4 @@ note the release they were introduced for.
    --path .`), and the milestone list (short, topical names, 1.0.0 excluded — it's a catch-all,
    not a topical milestone) has each entry's status (done/in-progress/planned) up to date. If
    this step's scope grows beyond `README.md` in a later release, update this line to say so.
+5. **`Cargo.toml`'s `version` matches the release tag.** (Since 0.1.0.)
