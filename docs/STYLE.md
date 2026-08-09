@@ -41,15 +41,14 @@ supersession so the history stays legible.
   separating space. Typing the space itself immediately switches to the doc hub (S2); there is
   no "still on the space" grace position. Don't describe/implement this in terms of raw cursor
   offsets — think "would the next typed char be part of the query."
-- **Doc hub sizing**: static, not dynamic. Fixed at `MAX_LIST_HEIGHT_PX` whenever shown,
-  regardless of content length — no shrink-to-fit, no measuring. Short output leaves blank
-  space below it; that's the accepted tradeoff. This is a deliberate departure from the search
-  list's shrink-to-fit behavior (which does still apply to the list), not an oversight. Getting
-  even the static cap to actually hold took several attempts (see the Log) — the eventual root
-  cause was `vscrollbar_policy(Never)` silently disabling GTK's min/max-content-height clamping
-  altogether, not GTK/TextView sizing being unreliable in general. `doc_scroller` must keep
-  `vscrollbar_policy(Automatic)` for the cap to mean anything; don't "simplify" it back to
-  `Never` to hide the scrollbar without re-reading that Log entry first.
+- **Doc hub sizing**: shrinks to fit its content up to `MAX_LIST_HEIGHT_PX`, same as the search
+  list — this was the original goal all along; a "static height" phase in between was a
+  deliberate simplification while chasing a sizing bug, not a permanent design decision (see the
+  Log). Getting there took several attempts — the actual root cause was
+  `vscrollbar_policy(Never)` silently disabling GTK's min/max-content-height clamping altogether,
+  not GTK/TextView sizing being unreliable in general. `doc_scroller` must keep
+  `vscrollbar_policy(Automatic)` for both the cap *and* the shrink-to-fit to work; don't
+  "simplify" it back to `Never` to hide the scrollbar without re-reading that Log entry first.
 - **Cycling reaches every match, not just the visible ones**: with e.g. 1000 matches, arrow/Tab
   cycling must go through all 1000 before wrapping, even though only `MAX_LIST_HEIGHT_PX`'s
   worth is ever visible at once (scrolling reveals the rest). Selection count and visible-row
@@ -218,6 +217,17 @@ supersession so the history stays legible.
   scrollbar can now actually appear (GTK4's default overlay style — a thin auto-hiding indicator,
   not permanently reserved space) for content taller than the cap, which is correct: this panel
   is supposed to be scrollable.
+
+  Confirmed fixed by the user. Follow-up: now that the real bug (policy, not the shrink-to-fit
+  mechanism) is understood, asked whether shrink-to-fit could come back. Yes — the earlier
+  "static, not dynamic" ask was a scoping simplification to make the bug tractable, not a
+  rejection of shrink-to-fit itself. Restored `propagate_natural_height(true)` +
+  `min_content_height(0)` (keeping `max_content_height(MAX_LIST_HEIGHT_PX)` and
+  `vscrollbar_policy(Automatic)`) — i.e. the doc hub is now configured exactly like the search
+  list's `scroller`, both halves (shrink for short content, cap+scroll for long) working for the
+  same reason: `Automatic` lets GTK honor `min/max-content-height` at all, and
+  `propagate_natural_height` is what makes the natural size actually follow the content within
+  that range.
 
 - **2026-08-09 (S1, branch `s1-full-cycle` off `main`)** — Bug found while using the finished doc
   hub feature: cycling through S1's fuzzy-match list wraps around after only `MAX_RESULTS` (20)

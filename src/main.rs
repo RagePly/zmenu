@@ -16,13 +16,11 @@ const APP_ID: &str = "dev.zmenu.Zmenu";
 /// centers the window horizontally — see `monitor_anchor_margins`.
 const WINDOW_WIDTH_PX: i32 = 640;
 /// Height cap (px) shared by the two panels that alternate above the
-/// prompt. All matches in the search list are selectable/cyclable
-/// regardless of count (§ move_selection) — the search list shrinks to fit
-/// its content up to this cap via GTK's own propagate-natural-height/
-/// max-content-height mechanism, scrolling for the rest. The doc hub does
-/// *not* shrink to fit — that mechanism doesn't work reliably with a
-/// TextView child, so it's just always this height when shown (see
-/// `set_doc_content`), scrolling internally for anything taller.
+/// prompt: both the search list and the doc hub shrink to fit their content
+/// up to this cap via GTK's propagate-natural-height/max-content-height
+/// mechanism, scrolling internally for anything taller. All matches in the
+/// search list are selectable/cyclable regardless of count (§
+/// move_selection) — only how much is visible at once is capped here.
 const MAX_LIST_HEIGHT_PX: i32 = 600;
 /// Rough height of the entry row alone (px), used with MAX_LIST_HEIGHT_PX to
 /// estimate the window's height at its largest (list fully expanded), so
@@ -262,16 +260,17 @@ fn build_ui(app: &Application) {
     // Doc hub (S2): read-only, shown instead of the search list once the
     // cursor moves past the program name into its args — see `update_view`.
     //
-    // Static height, fixed here at construction and never touched again
-    // (see `set_doc_content`). Per GTK's own gtk_scrolled_window_measure():
-    // when vscrollbar_policy is Never, the ScrolledWindow measures to fit
-    // ALL of the child's content unconditionally, ignoring
-    // min/max-content-height entirely — that clamp only applies when the
-    // policy allows an actual scrollbar. So unlike the search list's
-    // `scroller` (Never is fine there — its content is separately capped to
-    // MAX_RESULTS rows, so it never had "too much" content to expose this),
-    // the doc hub needs Automatic here for the height to actually be
-    // respected for arbitrarily long captured output.
+    // Shrinks to fit its content up to MAX_LIST_HEIGHT_PX, same as the
+    // search list's `scroller` below, and for the same reason that one
+    // works: `vscrollbar_policy(Automatic)` (not `Never` — see git history
+    // on this line for why that matters) makes GTK actually honor
+    // `min/max-content-height`, and `propagate_natural_height` is what
+    // makes the *natural* (shrink-to-fit) size follow the child's content
+    // within that clamp. Per gtk_scrolled_window_measure(), Never
+    // unconditionally sizes to fit all content regardless of
+    // min/max-content-height, which both breaks the cap for long content
+    // and is irrelevant to shrinking for short content — Automatic is
+    // required for both halves of "shrink to fit, capped".
     let doc_buffer = gtk::TextBuffer::new(None::<&gtk::TextTagTable>);
     let doc_view = gtk::TextView::builder()
         .buffer(&doc_buffer)
@@ -290,7 +289,8 @@ fn build_ui(app: &Application) {
         .vexpand(false)
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vscrollbar_policy(gtk::PolicyType::Automatic)
-        .min_content_height(MAX_LIST_HEIGHT_PX)
+        .propagate_natural_height(true)
+        .min_content_height(0)
         .max_content_height(MAX_LIST_HEIGHT_PX)
         .visible(false)
         .build();
