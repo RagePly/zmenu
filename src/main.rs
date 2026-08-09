@@ -15,14 +15,14 @@ const APP_ID: &str = "dev.zmenu.Zmenu";
 /// Window width (px). Fixed, and used below to compute the left margin that
 /// centers the window horizontally — see `monitor_anchor_margins`.
 const WINDOW_WIDTH_PX: i32 = 640;
-/// Height cap (px), shared by the two panels that alternate above the
+/// Height cap (px) shared by the two panels that alternate above the
 /// prompt. All matches in the search list are selectable/cyclable
-/// regardless of count (§ move_selection) — this only caps how much of the
-/// list is visible at once, via GTK's propagate-natural-height/
-/// max-content-height mechanism, scrolling for the rest. The doc hub can't
-/// rely on that mechanism for a wrapping TextView child (see
-/// `set_doc_content`) and clamps manually to this same constant instead, so
-/// the two stay capped identically.
+/// regardless of count (§ move_selection) — the search list shrinks to fit
+/// its content up to this cap via GTK's own propagate-natural-height/
+/// max-content-height mechanism, scrolling for the rest. The doc hub does
+/// *not* shrink to fit — that mechanism doesn't work reliably with a
+/// TextView child, so it's just always this height when shown (see
+/// `set_doc_content`), scrolling internally for anything taller.
 const MAX_LIST_HEIGHT_PX: i32 = 600;
 /// Rough height of the entry row alone (px), used with MAX_LIST_HEIGHT_PX to
 /// estimate the window's height at its largest (list fully expanded), so
@@ -150,30 +150,17 @@ fn stage_for(text: &str, cursor: i32) -> Stage {
     }
 }
 
-/// Loads `content` into the doc hub, scrolls to the top, and caps the
-/// hub's height to match the search list's `MAX_LIST_HEIGHT_PX`.
-///
-/// The obvious way to get that cap — `ScrolledWindow`'s
-/// `propagate-natural-height` + `max-content-height` — doesn't reliably
-/// work for a wrapping `TextView` child; it's a confirmed upstream GTK bug
-/// (https://gitlab.gnome.org/GNOME/gtk/-/issues/3515), which is also why
-/// the search list (whose rows are plain non-wrapping `Label`s, unaffected
-/// by that bug) can just use it directly and the doc hub can't. Instead,
-/// this measures the buffer's natural height at the fixed prompt width and
-/// sets an explicit `size_request`, clamped to the cap — sidestepping that
-/// negotiation path entirely.
-fn set_doc_content(
-    doc_view: &gtk::TextView,
-    doc_buffer: &gtk::TextBuffer,
-    doc_scroller: &gtk::ScrolledWindow,
-    content: &str,
-) {
+/// Loads `content` into the doc hub and scrolls to the top. No dynamic
+/// sizing here at all: the hub's height is static, fixed once at
+/// construction time (see `doc_scroller`'s `height_request` in `build_ui`)
+/// rather than measured/clamped per call — see docs/STYLE.md for why
+/// (`ScrolledWindow`'s content-based sizing mechanisms don't work
+/// reliably with a `TextView` child, so this stopped trying to size it
+/// dynamically to begin with).
+fn set_doc_content(doc_buffer: &gtk::TextBuffer, doc_scroller: &gtk::ScrolledWindow, content: &str) {
     doc_buffer.set_text(content);
     doc_buffer.place_cursor(&doc_buffer.start_iter());
     doc_scroller.vadjustment().set_value(0.0);
-
-    let (_, natural_height, _, _) = doc_view.measure(gtk::Orientation::Vertical, WINDOW_WIDTH_PX);
-    doc_scroller.set_size_request(-1, natural_height.min(MAX_LIST_HEIGHT_PX));
 }
 
 /// Refreshes whichever of the search list / doc hub the current stage calls
@@ -184,7 +171,6 @@ fn update_view(
     list_box: &gtk::ListBox,
     scroller: &gtk::ScrolledWindow,
     shown: &RefCell<Vec<String>>,
-    doc_view: &gtk::TextView,
     doc_buffer: &gtk::TextBuffer,
     doc_scroller: &gtk::ScrolledWindow,
 ) {
@@ -204,7 +190,7 @@ fn update_view(
                      then press Alt-h to capture and save the output here."
                 )
             });
-            set_doc_content(doc_view, doc_buffer, doc_scroller, &content);
+            set_doc_content(doc_buffer, doc_scroller, &content);
             doc_scroller.set_visible(true);
         }
     }
@@ -277,8 +263,10 @@ fn build_ui(app: &Application) {
 
     // Doc hub (S2): read-only, shown instead of the search list once the
     // cursor moves past the program name into its args — see `update_view`.
-    // Height is capped manually in `set_doc_content`, not via
-    // ScrolledWindow's usual mechanism — see that function's doc comment.
+    // Static height, fixed here at construction and never touched again
+    // (see `set_doc_content`) — ScrolledWindow's usual content-based sizing
+    // mechanisms don't work reliably with a TextView child, so this isn't
+    // trying to shrink-to-fit like the search list, just a fixed panel.
     let doc_buffer = gtk::TextBuffer::new(None::<&gtk::TextTagTable>);
     let doc_view = gtk::TextView::builder()
         .buffer(&doc_buffer)
@@ -297,6 +285,7 @@ fn build_ui(app: &Application) {
         .vexpand(false)
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vscrollbar_policy(gtk::PolicyType::Never)
+        .height_request(MAX_LIST_HEIGHT_PX)
         .visible(false)
         .build();
 
@@ -319,7 +308,6 @@ fn build_ui(app: &Application) {
         &list_box,
         &scroller,
         &shown,
-        &doc_view,
         &doc_buffer,
         &doc_scroller,
     );
@@ -329,7 +317,6 @@ fn build_ui(app: &Application) {
         let list_box = list_box.clone();
         let scroller = scroller.clone();
         let shown = shown.clone();
-        let doc_view = doc_view.clone();
         let doc_buffer = doc_buffer.clone();
         let doc_scroller = doc_scroller.clone();
         move |entry| {
@@ -339,7 +326,6 @@ fn build_ui(app: &Application) {
                 &list_box,
                 &scroller,
                 &shown,
-                &doc_view,
                 &doc_buffer,
                 &doc_scroller,
             );
@@ -353,7 +339,6 @@ fn build_ui(app: &Application) {
         let list_box = list_box.clone();
         let scroller = scroller.clone();
         let shown = shown.clone();
-        let doc_view = doc_view.clone();
         let doc_buffer = doc_buffer.clone();
         let doc_scroller = doc_scroller.clone();
         move |entry, _pspec| {
@@ -363,7 +348,6 @@ fn build_ui(app: &Application) {
                 &list_box,
                 &scroller,
                 &shown,
-                &doc_view,
                 &doc_buffer,
                 &doc_scroller,
             );
@@ -378,7 +362,6 @@ fn build_ui(app: &Application) {
         let scroller = scroller.clone();
         let entry = entry.clone();
         let shown = shown.clone();
-        let doc_view = doc_view.clone();
         let doc_buffer = doc_buffer.clone();
         let doc_scroller = doc_scroller.clone();
         move |_controller, keyval, _keycode, state| {
@@ -403,7 +386,7 @@ fn build_ui(app: &Application) {
                 // explicit request to see the result. docs/SCOPE.md §5.3.
                 gdk::Key::h if alt => {
                     if let Some(text) = doc_hub::capture_help(&entry.text()) {
-                        set_doc_content(&doc_view, &doc_buffer, &doc_scroller, &text);
+                        set_doc_content(&doc_buffer, &doc_scroller, &text);
                         scroller.set_visible(false);
                         doc_scroller.set_visible(true);
                     }

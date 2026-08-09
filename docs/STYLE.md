@@ -41,6 +41,13 @@ supersession so the history stays legible.
   separating space. Typing the space itself immediately switches to the doc hub (S2); there is
   no "still on the space" grace position. Don't describe/implement this in terms of raw cursor
   offsets — think "would the next typed char be part of the query."
+- **Doc hub sizing**: static, not dynamic. Fixed at `MAX_LIST_HEIGHT_PX` whenever shown,
+  regardless of content length — no shrink-to-fit, no measuring. Short output leaves blank
+  space below it; that's the accepted tradeoff. This is a deliberate departure from the search
+  list's shrink-to-fit behavior (which does still apply to the list), not an oversight — three
+  attempts at making the hub dynamic/capped all ran into the same unreliable GTK
+  `ScrolledWindow`+`TextView` sizing behavior (see the Log), so dynamic sizing for this specific
+  panel is off the table unless a fundamentally different technique is proposed.
 - **Cycling reaches every match, not just the visible ones**: with e.g. 1000 matches, arrow/Tab
   cycling must go through all 1000 before wrapping, even though only `MAX_LIST_HEIGHT_PX`'s
   worth is ever visible at once (scrolling reveals the rest). Selection count and visible-row
@@ -170,6 +177,21 @@ supersession so the history stays legible.
   sidestepping the buggy negotiation path entirely. `doc_view` keeps `hexpand(true)` +
   `width_request(WINDOW_WIDTH_PX)` from the previous attempt (harmless, and gives `measure()` a
   consistent width to agree with). Not yet confirmed by the user against a running build.
+
+  **Superseded same day, see next entry** — still grew past the screen for large text. The
+  manual `measure()` call apparently doesn't produce a reliable/small-enough number either
+  (or something further up the tree still isn't respecting the resulting `size_request`) —
+  another symptom of the same underlying GTK/TextView sizing unreliability, not a one-off
+  mistake this time.
+
+- **2026-08-09** — Feedback: stop trying to make the doc hub dynamic/shrink-to-fit at all —
+  "just give it a static height, no dynamics." This changes the design, not just the
+  implementation: the doc hub is no longer sized to its content in any way, at any point.
+  Implemented in `src/main.rs`: `doc_scroller` gets a plain `height_request(MAX_LIST_HEIGHT_PX)`
+  set once at construction in `build_ui` and never touched again; `set_doc_content` no longer
+  measures or resizes anything — it only sets the text, resets the cursor mark, and resets the
+  scroll position. Short output now leaves blank space below it in the hub instead of shrinking
+  the panel, which is the explicit tradeoff of "static, not dynamic."
 
 - **2026-08-09 (S1, branch `s1-full-cycle` off `main`)** — Bug found while using the finished doc
   hub feature: cycling through S1's fuzzy-match list wraps around after only `MAX_RESULTS` (20)
