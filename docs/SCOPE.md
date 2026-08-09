@@ -20,12 +20,18 @@ command line arguments with documentation visable at the prompt.
 - Useful - documentation and autocompletion should make it easier to instantly know what do write.
 - Better - this flow should be better than launching applications from the terminal
 
+Work toward these goals is now planned and sequenced via milestones — see §7 — rather than an
+open-ended feature list. Each milestone is a release boundary: working code merged to `main`,
+not a snapshot of in-progress work.
+
 ## 3. Feature List
 
-- Application fuzzy-finding [planned]
-- Bash autocompletion [planned]
-- Manpage rendering [planned]
-- Custom output saving [planned]
+- Application fuzzy-finding [done] — S1, on `main`.
+- Bash autocompletion [planned, 0.3.0] — arg-completion list, see §6 and §7.
+- Manpage rendering [planned, 0.2.0] — doc hub's man-page-first doc; not started, see §5.5 and §7.
+- Custom output saving [done, 0.1.0] — Alt-h capture, content-addressed storage + JSON index
+  (`src/doc_hub.rs`), multi-doc keying/cycling (§5.5), on branch `s2`, not yet merged to `main`.
+- Doc hub keyboard scrolling (Ctrl-jk/Ctrl-du) [done, 0.1.0] — see §5.3 and §7.
 
 ## 4. Platform & Tech Constraints
 
@@ -80,6 +86,8 @@ Transitions:
 
 ```
 ┌───────────────────────────────┐
+│ doc title (the command used)  │  ← e.g. "pacman -Q --help"; red if stale (§5.5)
+├───────────────────────────────┤  ← hline, same font size as title/body
 │ documentation hub             │  ← rendered man page, or saved --help output
 ├───────────────────────────────┤
 │ > prompt (app name + args)    │
@@ -89,7 +97,8 @@ Transitions:
 ```
 
 The doc hub only ever shows content relevant to the command currently in the prompt — it is not a
-general-purpose doc browser.
+general-purpose doc browser. See §5.5 for how "relevant" is picked when multiple docs exist for
+the same program.
 
 ### 5.3 Keybindings
 
@@ -104,7 +113,8 @@ general-purpose doc browser.
 | Ctrl-d / Ctrl-u | S2 | Scroll documentation hub down/up one page. |
 | Alt-h | S2 | Run `<command> --help` (or as typed), capture stdout, save it, render it in the doc hub. |
 | CTRL-SHIFT-left/CTRL-SHIFT-right | S2 | Cycle which saved doc (man page vs. saved `--help` output, etc.) is shown in the hub. |
-| up/down or CTRL-n/CTRL-p or TAB/SHIFT-TAB| S1/S2 | Move selection within the result list / completion list. |
+| up/down or CTRL-n/CTRL-p | S1/S2 | Move selection within the result list / completion list. |
+| Tab/Shift-Tab | S1 | Commit the selected result into the prompt with a trailing space (drops straight into S2) — same as clicking it, not a selection move. |
 
 If any keybindings is missing, think about what emacs would do.
 
@@ -113,7 +123,70 @@ If any keybindings is missing, think about what emacs would do.
 - `Alt-h` captured output is persisted to disk so it can be reused as a documentation source. Suggest an
   XDG-compliant path — `$XDG_DATA_HOME/zmenu` (typically `~/.local/share/zmenu`) — rather than the literal
   `~/.local/zmenu` mentioned earlier, to follow the same convention other CLI/GUI tools use for user data.
-- One cache entry per command (at least: man page text if found, plus zero or more saved `--help` captures).
+- Multiple cache entries per program, keyed on the *args prefix* used to capture them, stored
+  content-addressed with a JSON index — see §5.5 for the exact scheme. (Man page text, once
+  implemented, is a separate, single per-program entry — it isn't keyed on args, since a man page
+  isn't captured per-subcommand the way `--help` output is.)
+
+### 5.5 Doc Hub: Multiple Docs Per Program
+
+Different subcommands of the same program have different `--help` output (`pacman -S --help` vs.
+`pacman -Q --help`), so a single per-program doc isn't enough — the doc hub needs to hold several
+docs per program, pick a sensible one by default as you type, and let you cycle through the rest.
+
+**Key derivation.** When `Alt-h` captures a command line, split it on whitespace into tokens
+`[program, arg1, arg2, ..., argN]` (`N >= 0`):
+- If there are 2+ tokens, the **key** is every token except the last (`[program, arg1, ..., argN-1]`);
+  the dropped last token is assumed to be the help invocation itself (`--help`, `-h`, `help`, ...) and
+  isn't part of the key.
+- If there's only 1 token (just the program, e.g. capturing bare `pacman` with nothing else typed),
+  the key is `[program]` — nothing is dropped, since there's no separate "help token" to remove.
+- Examples: `pacman -S --help` → key `[pacman, -S]`. `pacman -Q --help` → key `[pacman, -Q]`.
+  `pacman --help` → key `[pacman]`.
+
+**Storage.** Not path-based (superseding the nested-directory scheme originally drafted here) —
+per later feedback, content is stored under a content-addressed filename and a JSON index maps
+programs to their docs:
+- `$XDG_DATA_HOME/zmenu/docs/<md5-of-content>.txt` — the captured text, named by the MD5 hash of
+  its own bytes. Identical output (e.g. re-capturing the same doc) reuses the same file instead of
+  duplicating it.
+- `$XDG_DATA_HOME/zmenu/index.json` — `{ "<program>": [{ "command": "...", "key": [...], "content_hash": "..." }, ...] }`.
+  `command` is the exact command line captured (for the title, §"Title" below); `key` is the
+  derived key above, stored rather than re-derived on lookup; `content_hash` names the file above.
+  Capturing the same `(program, key)` again replaces that entry (and its content file target) —
+  entries aren't accumulated as duplicates.
+
+**Which doc is shown by default.** While in S2, look at all docs saved under the current program
+and compare each one's key against the tokens currently typed after the program name:
+- A saved key is a **candidate** if it's a prefix of the currently-typed args (token-for-token,
+  in order). E.g. typed `pacman -Q abc` → tokens after program are `[-Q, abc]` → key `[-Q]` is a
+  prefix (candidate), key `[-S]` is not.
+- If there are candidates, show the one with the **longest** key (most specific match wins).
+- If there are no candidates but the program has at least one saved doc, show *some* doc anyway
+  (see "Title" below for why) rather than falling back to the empty-state placeholder — falling
+  back to whichever doc is currently selected by cycling (§ below) if one is, otherwise the first
+  doc for the program in cycle order.
+- Only show the "no documentation captured yet" placeholder (already implemented) when the
+  program has *zero* saved docs at all.
+- Re-run this selection (candidates → longest-prefix, discarding any manual cycle override) every
+  time the typed args change — same principle as S1's selection resetting on every keystroke.
+
+**Title / header.** The doc hub gets a one-line header above the existing scrollable content,
+separated by a horizontal rule, same font size as the body (not a bigger "heading" style):
+- Text: the exact command line the shown doc was captured with (the first line of its `help.txt`,
+  per "Storage" above) — e.g. `pacman -Q --help`.
+- Color: normal (matches body text) when the shown doc's key *is* a prefix of the currently-typed
+  args (a "live" match). **Red** when it's shown despite not being a prefix match — i.e. the
+  fallback case above, such as having only captured `docker build --help` and no `docker --help`,
+  then typing `docker image ls`: the `docker build` doc is still shown (better than nothing) but
+  flagged red since it doesn't actually apply to what's currently typed.
+
+**Cycling.** `Ctrl-Shift-Left` / `Ctrl-Shift-Right` (already listed in §5.3) cycle through *all*
+saved docs for the current program (not just prefix candidates) — man page first once that
+exists (per the existing open-question answer), then the args-keyed docs in some deterministic
+order (alphabetical by key is the simplest default; revisit if that's not intuitive once there
+are enough docs to notice). Manually cycling overrides the automatic longest-prefix selection
+until the typed args change again, at which point automatic selection takes back over.
 
 ## 6. Open Questions
 
@@ -131,4 +204,45 @@ If any keybindings is missing, think about what emacs would do.
 - Fuzzy-match scope: `PATH` binaries only, or also `.desktop` entries (for GUI apps with names that differ
   from their binary)? Answer: my current setup does not use .desktop. Leave this as a future goal.
 - X11 fallback: is best-effort XWayland behavior (see §4) acceptable, or should X11 be dropped to a non-goal? Answer: X11 can be dropped.
+- (2026-08-09, §5.5) When no saved doc for the program is a prefix of the currently-typed args, which
+  one is shown (red-titled) by default? Answer: prefer an active cycle selection if one exists, else
+  the first doc in cycle order.
+- (2026-08-09, §5.5) Cycle order for args-keyed docs (man page aside, once that exists)? Answer:
+  alphabetical by key.
+
+## 7. Milestones
+
+Planning proceeds by milestone rather than an open-ended feature list (decided 2026-08-09). Each
+milestone is a **release boundary**: a point where the code is expected to be solid and working,
+not a work-in-progress snapshot — see CLAUDE.md's Version Control section for how that maps onto
+the git workflow already in use (feature branch → user confirms it works → merged to `main`).
+Merging a milestone's last piece into `main` is what closes it out.
+
+- **0.1.0 — Doc hub, complete.** *(done, on branch `s2`, not yet merged to `main`)* Everything
+  built on `s2` counts toward this milestone, not just its last piece: Alt-h capture,
+  content-addressed storage (§5.4), multi-doc keying/default-selection/cycling (§5.5),
+  `Ctrl-j`/`Ctrl-k` (line) + `Ctrl-d`/`Ctrl-u` (page) doc hub scrolling (§5.3), click/Tab
+  committing a result to the prompt, and the `--clean-cache` CLI flag (§8) that manages this
+  milestone's own cache. Closes out once `s2` is merged to `main`.
+- **0.2.0 — Manpage support.** The doc hub's man-page lookup and rendering, sorting first in a
+  program's doc cycle, ahead of its args-keyed `--help` captures (§5.5's "man page, once
+  implemented, sorts first" rule, previously unimplemented).
+- **0.3.0 — Autocompletion.** The argument-completion panel below the prompt (§5.2's third S2
+  panel, `docs/SCOPE.md`'s original layout), including resolving the bash-completion-reuse open
+  question in §6 as part of the work, not before it.
+- **1.0.0 — Catch-all.** Everything not scheduled into 0.1.0–0.3.0: the remaining open questions
+  in §6 (e.g. `.desktop` entries as a fuzzy-match source), and any other low-priority polish that
+  turns up. Deliberately has no fixed scope of its own — it's where leftover, lower-priority
+  items land rather than blocking a named milestone on them.
+
+## 8. Command-Line Interface
+
+zmenu itself (not the in-prompt command typing) takes CLI flags, parsed with `clap` (derive API)
+for formatted `--help`/`--version`/error output for free rather than hand-rolling it. `--help`
+and `--version` are provided by `clap` automatically and, like every other flag in this section,
+never launch the GUI — they're handled and the process exits before a `gtk::Application` is ever
+constructed.
+
+- `--clean-cache` — deletes all cached documentation (§5.4/§5.5: every content-addressed file
+  under `docs/` plus `index.json`) and exits. Not an error if there's nothing to delete.
 

@@ -1,5 +1,8 @@
 mod apps;
+mod cli;
+mod doc_hub;
 
+use clap::Parser;
 use fuzzy_matcher::skim::SkimMatcherV2;
 use fuzzy_matcher::FuzzyMatcher;
 use gtk::gio::prelude::ListModelExt;
@@ -7,17 +10,19 @@ use gtk::prelude::*;
 use gtk::{gdk, glib, Application, ApplicationWindow};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 const APP_ID: &str = "dev.zmenu.Zmenu";
 /// Window width (px). Fixed, and used below to compute the left margin that
 /// centers the window horizontally — see `monitor_anchor_margins`.
 const WINDOW_WIDTH_PX: i32 = 640;
-/// Cap on how tall the result list is allowed to grow (px). All matches are
-/// selectable/cyclable regardless of count (§ move_selection) — this only
-/// caps how much of the list is visible at once, scrolling for the rest;
-/// the list otherwise shrinks to fit when there are few matches.
+/// Height cap (px) shared by the two panels that alternate above the
+/// prompt: both the search list and the doc hub shrink to fit their content
+/// up to this cap via GTK's propagate-natural-height/max-content-height
+/// mechanism, scrolling internally for anything taller. All matches in the
+/// search list are selectable/cyclable regardless of count (§
+/// move_selection) — only how much is visible at once is capped here.
 const MAX_LIST_HEIGHT_PX: i32 = 600;
 /// Rough height of the entry row alone (px), used with MAX_LIST_HEIGHT_PX to
 /// estimate the window's height at its largest (list fully expanded), so
@@ -72,9 +77,48 @@ list row:selected {
     color: #ffffff;
     font-weight: bold;
 }
+
+textview, textview text {
+    background-color: #3c3836;
+    color: #ffffff;
+    font-family: monospace;
+}
+
+label.doc-title {
+    color: #ffffff;
+    font-family: monospace;
+}
+
+label.doc-title-stale {
+    color: #fb4934;
+    font-family: monospace;
+}
+
+separator {
+    background-color: #504945;
+    min-height: 1px;
+}
 "#;
 
 fn main() -> glib::ExitCode {
+    // clap's Parser::parse() handles --help/--version itself (prints and
+    // exits) before this ever returns, so the GUI never launches for those
+    // either — only the explicit --clean-cache branch below needs its own
+    // early return.
+    let cli = cli::Cli::parse();
+    if cli.clean_cache {
+        return match doc_hub::clean_cache() {
+            Ok(()) => {
+                println!("zmenu: cache cleared.");
+                glib::ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("zmenu: failed to clear cache: {err}");
+                glib::ExitCode::FAILURE
+            }
+        };
+    }
+
     let app = Application::builder().application_id(APP_ID).build();
     app.connect_activate(build_ui);
     app.run()
@@ -103,6 +147,244 @@ fn monitor_anchor_margins() -> (i32, i32) {
     let margin_left = ((monitor_width - WINDOW_WIDTH_PX) / 2).max(0);
     let margin_bottom = ((monitor_height - ENTRY_HEIGHT_ESTIMATE_PX) / 2).max(0);
     (margin_left, margin_bottom)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// Fuzzy-finding the program on PATH (docs/SCOPE.md §5.1 S1).
+    Search,
+    /// Editing args for an already-chosen program; the doc hub is shown
+    /// instead of the search list (§5.1 S2).
+    Args,
+}
+
+/// The program-name token: everything before the first space, or the whole
+/// string if there isn't one yet.
+fn program_name(text: &str) -> &str {
+    text.split(' ').next().unwrap_or("")
+}
+
+/// The args tokens after the program name, e.g. `"pacman -Q abc"` ->
+/// `["-Q", "abc"]`. Empty if there's no space yet (still on the program
+/// name) or nothing typed after it.
+fn args_tail(text: &str) -> Vec<String> {
+    match text.find(' ') {
+        Some(byte_idx) => text[byte_idx + 1..]
+            .split_whitespace()
+            .map(str::to_string)
+            .collect(),
+        None => Vec::new(),
+    }
+}
+
+/// Whether `key` is a prefix of `args`, token for token. An empty `key`
+/// (bare `<program> --help` with no other args) is a prefix of anything.
+fn is_prefix(key: &[String], args: &[String]) -> bool {
+    key.len() <= args.len() && key.iter().zip(args.iter()).all(|(k, a)| k == a)
+}
+
+/// Which stage the prompt is in: Search iff a character typed right now
+/// would land *inside the program-name token* (i.e. the cursor is at or
+/// before the separating space, not past it) — so it's exactly the range of
+/// cursor positions where typing extends the search query. Anywhere past
+/// the space, into the args, is Args. See docs/STYLE.md.
+fn stage_for(text: &str, cursor: i32) -> Stage {
+    match text.find(' ') {
+        None => Stage::Search,
+        Some(byte_idx) => {
+            let space_char_idx = text[..byte_idx].chars().count() as i32;
+            if cursor <= space_char_idx {
+                Stage::Search
+            } else {
+                Stage::Args
+            }
+        }
+    }
+}
+
+/// Loads `content` into the doc hub and scrolls to the top. Sizing itself
+/// isn't handled here — `doc_scroller`'s own GTK properties in `build_ui`
+/// (`propagate_natural_height` + `min/max-content-height`) shrink it to fit
+/// the content up to the shared cap, same mechanism as the search list.
+fn set_doc_content(doc_buffer: &gtk::TextBuffer, doc_scroller: &gtk::ScrolledWindow, content: &str) {
+    doc_buffer.set_text(content);
+    doc_buffer.place_cursor(&doc_buffer.start_iter());
+    doc_scroller.vadjustment().set_value(0.0);
+}
+
+/// Which doc is shown for a program, and the args it was picked for — so a
+/// later call can tell whether the args are unchanged (keep this selection,
+/// whether it came from auto-matching or manual cycling) or have moved on
+/// (recompute the default). This is what makes cycling "stick" across
+/// redundant re-renders (e.g. cursor-only updates) but still get discarded
+/// the moment the user types something that changes the args, per
+/// docs/SCOPE.md §5.5.
+struct DocSelection {
+    args: Vec<String>,
+    index: usize,
+}
+
+type DocSelections = HashMap<String, DocSelection>;
+
+/// Longest saved key that's a prefix of `args` wins; if none match, fall
+/// back to `previous` (a prior selection for this program, manual or auto)
+/// if it's still in range, else the first doc. `docs` must be non-empty.
+fn default_doc_index(docs: &[doc_hub::DocEntry], args: &[String], previous: Option<usize>) -> usize {
+    docs.iter()
+        .enumerate()
+        .filter(|(_, d)| is_prefix(&d.key, args))
+        .max_by_key(|(_, d)| d.key.len())
+        .map(|(i, _)| i)
+        .or_else(|| previous.filter(|&i| i < docs.len()))
+        .unwrap_or(0)
+}
+
+/// Pure rendering: shows `docs[index]` (or the empty-state placeholder if
+/// `docs` is empty) with no selection logic of its own.
+fn render_doc_hub_at(
+    docs: &[doc_hub::DocEntry],
+    index: usize,
+    args: &[String],
+    program: &str,
+    doc_title: &gtk::Label,
+    doc_separator: &gtk::Separator,
+    doc_buffer: &gtk::TextBuffer,
+    doc_scroller: &gtk::ScrolledWindow,
+) {
+    let Some(selected) = docs.get(index) else {
+        doc_title.set_visible(false);
+        doc_separator.set_visible(false);
+        set_doc_content(
+            doc_buffer,
+            doc_scroller,
+            &format!(
+                "No documentation captured yet for `{program}`.\n\n\
+                 Type its help flags (e.g. --help) after the program name, \
+                 then press Alt-h to capture and save the output here."
+            ),
+        );
+        return;
+    };
+
+    let content = doc_hub::load_doc_content(selected)
+        .unwrap_or_else(|| "zmenu: this doc's saved content is missing on disk.".to_string());
+
+    doc_title.set_text(&selected.command);
+    doc_title.set_visible(true);
+    doc_separator.set_visible(true);
+    if is_prefix(&selected.key, args) {
+        doc_title.remove_css_class("doc-title-stale");
+    } else {
+        doc_title.add_css_class("doc-title-stale");
+    }
+    set_doc_content(doc_buffer, doc_scroller, &content);
+}
+
+/// Selects (auto-matching unless the args are unchanged from a previous
+/// selection, manual or not — see `DocSelection`) and renders the doc hub
+/// for `program`/`args`. Independent of the current stage: the Alt-h
+/// handler needs to force this regardless of cursor position, and cycling
+/// needs to set an explicit index rather than auto-select — both call
+/// `render_doc_hub_at` directly instead of this, see below.
+fn render_doc_hub(
+    program: &str,
+    args: &[String],
+    selections: &RefCell<DocSelections>,
+    doc_title: &gtk::Label,
+    doc_separator: &gtk::Separator,
+    doc_buffer: &gtk::TextBuffer,
+    doc_scroller: &gtk::ScrolledWindow,
+) {
+    let docs = doc_hub::docs_for_program(program);
+    if docs.is_empty() {
+        selections.borrow_mut().remove(program);
+        render_doc_hub_at(&docs, 0, args, program, doc_title, doc_separator, doc_buffer, doc_scroller);
+        return;
+    }
+
+    let mut selections = selections.borrow_mut();
+    let index = match selections.get(program) {
+        Some(sel) if sel.args == args => sel.index,
+        previous => default_doc_index(&docs, args, previous.map(|s| s.index)),
+    };
+    selections.insert(
+        program.to_string(),
+        DocSelection { args: args.to_vec(), index },
+    );
+    drop(selections);
+
+    render_doc_hub_at(&docs, index, args, program, doc_title, doc_separator, doc_buffer, doc_scroller);
+}
+
+/// Steps the shown doc for `program` by `delta` (wrapping), per
+/// docs/SCOPE.md §5.5's cycling. No-op if the program has no docs.
+#[allow(clippy::too_many_arguments)]
+fn cycle_doc(
+    program: &str,
+    args: &[String],
+    delta: i32,
+    selections: &RefCell<DocSelections>,
+    doc_title: &gtk::Label,
+    doc_separator: &gtk::Separator,
+    doc_buffer: &gtk::TextBuffer,
+    doc_scroller: &gtk::ScrolledWindow,
+) {
+    let docs = doc_hub::docs_for_program(program);
+    if docs.is_empty() {
+        return;
+    }
+
+    let mut selections = selections.borrow_mut();
+    let current = match selections.get(program) {
+        Some(sel) if sel.args == args => sel.index,
+        _ => 0,
+    };
+    let index = (current as i32 + delta).rem_euclid(docs.len() as i32) as usize;
+    selections.insert(
+        program.to_string(),
+        DocSelection { args: args.to_vec(), index },
+    );
+    drop(selections);
+
+    render_doc_hub_at(&docs, index, args, program, doc_title, doc_separator, doc_buffer, doc_scroller);
+}
+
+/// Refreshes whichever of the search list / doc hub the current stage calls
+/// for, and hides the other one.
+#[allow(clippy::too_many_arguments)]
+fn update_view(
+    entry: &gtk::Entry,
+    candidates: &[String],
+    list_box: &gtk::ListBox,
+    scroller: &gtk::ScrolledWindow,
+    shown: &RefCell<Vec<String>>,
+    doc_selections: &RefCell<DocSelections>,
+    doc_title: &gtk::Label,
+    doc_separator: &gtk::Separator,
+    doc_buffer: &gtk::TextBuffer,
+    doc_scroller: &gtk::ScrolledWindow,
+    doc_panel: &gtk::Box,
+) {
+    let text = entry.text();
+    match stage_for(&text, entry.position()) {
+        Stage::Search => {
+            doc_panel.set_visible(false);
+            refilter(program_name(&text), candidates, list_box, scroller, shown, entry);
+        }
+        Stage::Args => {
+            scroller.set_visible(false);
+            render_doc_hub(
+                program_name(&text),
+                &args_tail(&text),
+                doc_selections,
+                doc_title,
+                doc_separator,
+                doc_buffer,
+                doc_scroller,
+            );
+            doc_panel.set_visible(true);
+        }
+    }
 }
 
 fn load_css() {
@@ -170,10 +452,68 @@ fn build_ui(app: &Application) {
         .visible(false)
         .build();
 
+    // Doc hub (S2): read-only, shown instead of the search list once the
+    // cursor moves past the program name into its args — see `update_view`.
+    //
+    // Shrinks to fit its content up to MAX_LIST_HEIGHT_PX, same as the
+    // search list's `scroller` below, and for the same reason that one
+    // works: `vscrollbar_policy(Automatic)` (not `Never` — see git history
+    // on this line for why that matters) makes GTK actually honor
+    // `min/max-content-height`, and `propagate_natural_height` is what
+    // makes the *natural* (shrink-to-fit) size follow the child's content
+    // within that clamp. Per gtk_scrolled_window_measure(), Never
+    // unconditionally sizes to fit all content regardless of
+    // min/max-content-height, which both breaks the cap for long content
+    // and is irrelevant to shrinking for short content — Automatic is
+    // required for both halves of "shrink to fit, capped".
+    let doc_buffer = gtk::TextBuffer::new(None::<&gtk::TextTagTable>);
+    let doc_view = gtk::TextView::builder()
+        .buffer(&doc_buffer)
+        .editable(false)
+        .cursor_visible(false)
+        .wrap_mode(gtk::WrapMode::WordChar)
+        .hexpand(true)
+        .width_request(WINDOW_WIDTH_PX)
+        .left_margin(8)
+        .right_margin(8)
+        .top_margin(4)
+        .bottom_margin(4)
+        .build();
+    let doc_scroller = gtk::ScrolledWindow::builder()
+        .child(&doc_view)
+        .vexpand(false)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .propagate_natural_height(true)
+        .min_content_height(0)
+        .max_content_height(MAX_LIST_HEIGHT_PX)
+        .build();
+
+    // Title/hline header above the doc content, showing the exact command
+    // the shown doc was captured with — same font size as the body (no
+    // "heading" styling), red when the shown doc isn't actually a prefix
+    // match for what's currently typed (docs/SCOPE.md §5.5).
+    let doc_title = gtk::Label::builder()
+        .xalign(0.0)
+        .margin_start(8)
+        .margin_end(8)
+        .margin_top(4)
+        .margin_bottom(4)
+        .build();
+    doc_title.add_css_class("doc-title");
+    let doc_separator = gtk::Separator::new(gtk::Orientation::Horizontal);
+
+    let doc_panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    doc_panel.append(&doc_title);
+    doc_panel.append(&doc_separator);
+    doc_panel.append(&doc_scroller);
+    doc_panel.set_visible(false);
+
     let entry = gtk::Entry::builder().placeholder_text("Run...").build();
 
     let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
     container.append(&scroller);
+    container.append(&doc_panel);
     container.append(&entry);
     window.set_child(Some(&container));
 
@@ -181,16 +521,78 @@ fn build_ui(app: &Application) {
     // rows so keyboard navigation and launch can look up a row's command by
     // index without re-parsing widgets.
     let shown: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    // Which doc is shown per program, and for what args — see `DocSelection`.
+    let doc_selections: Rc<RefCell<DocSelections>> = Rc::new(RefCell::new(HashMap::new()));
 
-    refilter("", &candidates, &list_box, &scroller, &shown, &entry);
+    update_view(
+        &entry,
+        &candidates,
+        &list_box,
+        &scroller,
+        &shown,
+        &doc_selections,
+        &doc_title,
+        &doc_separator,
+        &doc_buffer,
+        &doc_scroller,
+        &doc_panel,
+    );
 
     entry.connect_changed({
         let candidates = candidates.clone();
         let list_box = list_box.clone();
         let scroller = scroller.clone();
         let shown = shown.clone();
+        let doc_selections = doc_selections.clone();
+        let doc_title = doc_title.clone();
+        let doc_separator = doc_separator.clone();
+        let doc_buffer = doc_buffer.clone();
+        let doc_scroller = doc_scroller.clone();
+        let doc_panel = doc_panel.clone();
         move |entry| {
-            refilter(&entry.text(), &candidates, &list_box, &scroller, &shown, entry);
+            update_view(
+                entry,
+                &candidates,
+                &list_box,
+                &scroller,
+                &shown,
+                &doc_selections,
+                &doc_title,
+                &doc_separator,
+                &doc_buffer,
+                &doc_scroller,
+                &doc_panel,
+            );
+        }
+    });
+
+    // Cursor can move (arrows, Home/End, click) without the text changing —
+    // that alone can flip Search<->Args, so it needs its own hook.
+    entry.connect_notify_local(Some("cursor-position"), {
+        let candidates = candidates.clone();
+        let list_box = list_box.clone();
+        let scroller = scroller.clone();
+        let shown = shown.clone();
+        let doc_selections = doc_selections.clone();
+        let doc_title = doc_title.clone();
+        let doc_separator = doc_separator.clone();
+        let doc_buffer = doc_buffer.clone();
+        let doc_scroller = doc_scroller.clone();
+        let doc_panel = doc_panel.clone();
+        move |entry, _pspec| {
+            update_view(
+                entry,
+                &candidates,
+                &list_box,
+                &scroller,
+                &shown,
+                &doc_selections,
+                &doc_title,
+                &doc_separator,
+                &doc_buffer,
+                &doc_scroller,
+                &doc_panel,
+            );
         }
     });
 
@@ -202,34 +604,127 @@ fn build_ui(app: &Application) {
         let scroller = scroller.clone();
         let entry = entry.clone();
         let shown = shown.clone();
+        let doc_selections = doc_selections.clone();
+        let doc_title = doc_title.clone();
+        let doc_separator = doc_separator.clone();
+        let doc_buffer = doc_buffer.clone();
+        let doc_scroller = doc_scroller.clone();
+        let doc_panel = doc_panel.clone();
         move |_controller, keyval, _keycode, state| {
             let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+            let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
+            let alt = state.contains(gdk::ModifierType::ALT_MASK);
             match keyval {
                 gdk::Key::Escape => {
                     app.quit();
                     glib::Propagation::Stop
                 }
                 gdk::Key::Return | gdk::Key::KP_Enter => {
-                    if let Some(cmd) = selected_or_typed(&list_box, &entry) {
+                    let stage = stage_for(&entry.text(), entry.position());
+                    if let Some(cmd) = selected_or_typed(stage, &list_box, &entry) {
                         launch(&cmd);
                     }
                     app.quit();
+                    glib::Propagation::Stop
+                }
+                // Alt-h: run whatever's currently typed (e.g. `git --help`),
+                // capture its stdout, save it, and show it in the doc hub —
+                // regardless of cursor position, since invoking this is an
+                // explicit request to see the result. docs/SCOPE.md §5.3.
+                gdk::Key::h if alt => {
+                    let text = entry.text();
+                    if doc_hub::capture_help(&text).is_some() {
+                        let program = program_name(&text);
+                        // Force a fresh auto-selection (the new/updated
+                        // capture should generally become the shown doc)
+                        // rather than keeping whatever was selected before.
+                        doc_selections.borrow_mut().remove(program);
+                        render_doc_hub(
+                            program,
+                            &args_tail(&text),
+                            &doc_selections,
+                            &doc_title,
+                            &doc_separator,
+                            &doc_buffer,
+                            &doc_scroller,
+                        );
+                        scroller.set_visible(false);
+                        doc_panel.set_visible(true);
+                    }
+                    glib::Propagation::Stop
+                }
+                // Cycle through all saved docs for the current program,
+                // scoped to whatever's typed regardless of stage (mirrors
+                // Alt-h) — docs/SCOPE.md §5.3/§5.5.
+                gdk::Key::Left if ctrl && shift => {
+                    let text = entry.text();
+                    cycle_doc(
+                        program_name(&text),
+                        &args_tail(&text),
+                        -1,
+                        &doc_selections,
+                        &doc_title,
+                        &doc_separator,
+                        &doc_buffer,
+                        &doc_scroller,
+                    );
+                    scroller.set_visible(false);
+                    doc_panel.set_visible(true);
+                    glib::Propagation::Stop
+                }
+                gdk::Key::Right if ctrl && shift => {
+                    let text = entry.text();
+                    cycle_doc(
+                        program_name(&text),
+                        &args_tail(&text),
+                        1,
+                        &doc_selections,
+                        &doc_title,
+                        &doc_separator,
+                        &doc_buffer,
+                        &doc_scroller,
+                    );
+                    scroller.set_visible(false);
+                    doc_panel.set_visible(true);
+                    glib::Propagation::Stop
+                }
+                // Doc hub scrolling — docs/SCOPE.md §5.3. Intercepted
+                // unconditionally (not gated on Args stage) so these always
+                // shadow GtkEntry's own Ctrl-k/Ctrl-u (delete to end/start
+                // of line); scroll_doc_hub no-ops if the hub isn't shown.
+                gdk::Key::j if ctrl => {
+                    scroll_doc_hub(&doc_scroller, &doc_panel, false, 1);
+                    glib::Propagation::Stop
+                }
+                gdk::Key::k if ctrl => {
+                    scroll_doc_hub(&doc_scroller, &doc_panel, false, -1);
+                    glib::Propagation::Stop
+                }
+                gdk::Key::d if ctrl => {
+                    scroll_doc_hub(&doc_scroller, &doc_panel, true, 1);
+                    glib::Propagation::Stop
+                }
+                gdk::Key::u if ctrl => {
+                    scroll_doc_hub(&doc_scroller, &doc_panel, true, -1);
                     glib::Propagation::Stop
                 }
                 gdk::Key::Down => {
                     move_selection(&list_box, &scroller, shown.borrow().len(), 1);
                     glib::Propagation::Stop
                 }
-                // Trial: Tab moves the selection up (toward the closer
-                // matches at the bottom), opposite of its old pairing with
-                // Down; Shift-Tab moves down, opposite of Tab — see
-                // docs/STYLE.md.
-                gdk::Key::Tab => {
-                    move_selection(&list_box, &scroller, shown.borrow().len(), -1);
-                    glib::Propagation::Stop
-                }
-                gdk::Key::ISO_Left_Tab => {
-                    move_selection(&list_box, &scroller, shown.borrow().len(), 1);
+                // Tab/Shift-Tab no longer cycle the selection (that was a
+                // trial, see docs/STYLE.md) — in Search stage they commit
+                // the selected result into the prompt, same as clicking it.
+                // Scoped to Search stage only: in Args stage list_box can
+                // still hold a stale selection from before the space was
+                // typed (its rows aren't cleared on stage switch, just
+                // hidden), and committing that would clobber typed args.
+                gdk::Key::Tab | gdk::Key::ISO_Left_Tab
+                    if stage_for(&entry.text(), entry.position()) == Stage::Search =>
+                {
+                    if let Some(name) = selected_row_text(&list_box) {
+                        commit_to_prompt(&entry, &name);
+                    }
                     glib::Propagation::Stop
                 }
                 gdk::Key::Up => {
@@ -305,19 +800,14 @@ fn refilter(
         // Clicking a row commits that command into the prompt (cursor at
         // the end, so args can be typed straight after), same as if the
         // user had typed it out themselves — it doesn't launch on its own.
+        // Tab does the same thing to the currently-selected row instead of
+        // cycling the selection — see key_controller.
         let click = gtk::GestureClick::new();
         click.connect_released({
             let entry = entry.clone();
             let name = name.clone();
             move |_gesture, _n_press, _x, _y| {
-                entry.set_text(&name);
-                entry.grab_focus();
-                // grab_focus() alone leaves the entire text selected (GTK's
-                // default focus-in behavior for entries) — select_region
-                // with equal bounds collapses that to a plain cursor, and
-                // has to run *after* grab_focus() to override it rather
-                // than the other way around.
-                entry.select_region(-1, -1);
+                commit_to_prompt(&entry, &name);
             }
         });
         label.add_controller(click);
@@ -422,22 +912,74 @@ fn scroll_to_index(scroller: &gtk::ScrolledWindow, index: i32, len: usize) {
     adj.set_value(new_value.clamp(0.0, upper - page_size));
 }
 
-fn selected_or_typed(list_box: &gtk::ListBox, entry: &gtk::Entry) -> Option<String> {
-    if let Some(row) = list_box.selected_row() {
-        if let Some(label) = row.child().and_then(|w| w.downcast::<gtk::Label>().ok()) {
-            return Some(label.text().to_string());
+/// Scrolls the doc hub by one line (`page: false`) or one page (`page:
+/// true`), per docs/SCOPE.md §5.3's Ctrl-jk/Ctrl-du. Uses the
+/// `ScrolledWindow`'s own `step_increment`/`page_increment` — `GtkTextView`
+/// keeps these tied to its actual line height, so this doesn't need its own
+/// pixel-height guess the way `scroll_to_index` above does for the flat
+/// list. No-op if the doc hub isn't currently shown, so Ctrl-j/k/d/u are
+/// still safe to intercept unconditionally in the key handler (needed
+/// regardless of visibility, to shadow `GtkEntry`'s own destructive
+/// emacs-style Ctrl-k/Ctrl-u — delete to end/start of line).
+fn scroll_doc_hub(doc_scroller: &gtk::ScrolledWindow, doc_panel: &gtk::Box, page: bool, delta: i32) {
+    if !doc_panel.is_visible() {
+        return;
+    }
+    let adj = doc_scroller.vadjustment();
+    let step = if page { adj.page_increment() } else { adj.step_increment() };
+    let new_value = adj.value() + step * delta as f64;
+    adj.set_value(new_value.clamp(0.0, (adj.upper() - adj.page_size()).max(0.0)));
+}
+
+/// The currently-selected row's command text, if any.
+fn selected_row_text(list_box: &gtk::ListBox) -> Option<String> {
+    let row = list_box.selected_row()?;
+    let label = row.child()?.downcast::<gtk::Label>().ok()?;
+    Some(label.text().to_string())
+}
+
+/// Commits `name` into the prompt — clicking a result and pressing Tab on
+/// the selected one both do this. Appends a trailing space so the cursor
+/// lands past it: per `stage_for`, that's already past the program-name
+/// token, so this drops straight into Args stage (the doc hub) instead of
+/// requiring a separate space keystroke. Sets the text, focuses the entry,
+/// and collapses the cursor to a plain one at the end rather than the
+/// full-text selection `grab_focus()` leaves by default (see
+/// `select_region`'s call site ordering below).
+fn commit_to_prompt(entry: &gtk::Entry, name: &str) {
+    entry.set_text(&format!("{name} "));
+    entry.grab_focus();
+    // grab_focus() alone leaves the entire text selected (GTK's default
+    // focus-in behavior for entries) — select_region with equal bounds
+    // collapses that to a plain cursor, and has to run *after* grab_focus()
+    // to override it rather than the other way around.
+    entry.select_region(-1, -1);
+}
+
+/// The command to launch on Enter. In `Search` stage, prefers the selected
+/// fuzzy-match row (falling back to whatever's typed if none); in `Args`
+/// stage, a list row selected earlier is stale (the list isn't even shown
+/// anymore) so it's ignored in favor of the full typed command + args.
+fn selected_or_typed(stage: Stage, list_box: &gtk::ListBox, entry: &gtk::Entry) -> Option<String> {
+    if stage == Stage::Search {
+        if let Some(text) = selected_row_text(list_box) {
+            return Some(text);
         }
     }
     let text = entry.text().to_string();
     (!text.trim().is_empty()).then_some(text)
 }
 
-fn launch(cmd: &str) {
-    let cmd = cmd.trim();
-    if cmd.is_empty() {
+/// Splits `command_line` on whitespace (no shell involved — no
+/// globbing/pipes/quoting) and spawns it directly, so typed args are
+/// actually passed to the program instead of becoming part of a single
+/// (nonexistent) binary name.
+fn launch(command_line: &str) {
+    let mut parts = command_line.split_whitespace();
+    let Some(program) = parts.next() else {
         return;
-    }
-    if let Err(err) = std::process::Command::new(cmd).spawn() {
-        eprintln!("zmenu: failed to launch `{cmd}`: {err}");
+    };
+    if let Err(err) = std::process::Command::new(program).args(parts).spawn() {
+        eprintln!("zmenu: failed to launch `{command_line}`: {err}");
     }
 }

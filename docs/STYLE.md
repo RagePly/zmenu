@@ -32,15 +32,27 @@ supersession so the history stays legible.
   above the prompt; less relevant matches are further up. Default selection on a fresh query is
   the closest match (bottom row), and the list auto-scrolls to show the bottom by default.
   Consequence: paging through less-relevant results scrolls *up*, not down.
-- **Tab direction (trial, not finalized)**: `Tab` moves the selection up (toward the closer
-  matches) and `Shift-Tab` moves it down — a reversed, self-contained pair, opposite of
-  `Up`/`Down` respectively. `Up`/`Ctrl-n`/`Ctrl-p` are unchanged. This is explicitly a trial the
-  user wants to feel out, not a settled decision — don't treat it as final until confirmed.
+- **Tab commits, doesn't cycle (finalized, supersedes the earlier trial)**: `Tab`/`Shift-Tab` no
+  longer move the selection at all — in Search stage they commit the selected result into the
+  prompt, exactly like clicking it (same `commit_to_prompt` codepath). `Up`/`Down`/`Ctrl-n`/`Ctrl-p`
+  remain the only selection-movement keys. No-op in Args stage (a stale `list_box` selection from
+  before the space was typed must never leak into the prompt over typed args).
+- **Commit appends a trailing space**: both click and Tab commit with a trailing space after the
+  command name (cursor lands past it), so it drops straight into Args stage (the doc hub) instead
+  of requiring a separate space keystroke afterward.
 - **S1/S2 stage rule (prompt cursor)**: the fzf search list is shown exactly when a character
   typed *right now* would land inside the program-name token — i.e. cursor at or before the
   separating space. Typing the space itself immediately switches to the doc hub (S2); there is
   no "still on the space" grace position. Don't describe/implement this in terms of raw cursor
   offsets — think "would the next typed char be part of the query."
+- **Doc hub sizing**: shrinks to fit its content up to `MAX_LIST_HEIGHT_PX`, same as the search
+  list — this was the original goal all along; a "static height" phase in between was a
+  deliberate simplification while chasing a sizing bug, not a permanent design decision (see the
+  Log). Getting there took several attempts — the actual root cause was
+  `vscrollbar_policy(Never)` silently disabling GTK's min/max-content-height clamping altogether,
+  not GTK/TextView sizing being unreliable in general. `doc_scroller` must keep
+  `vscrollbar_policy(Automatic)` for both the cap *and* the shrink-to-fit to work; don't
+  "simplify" it back to `Never` to hide the scrollbar without re-reading that Log entry first.
 - **Cycling reaches every match, not just the visible ones**: with e.g. 1000 matches, arrow/Tab
   cycling must go through all 1000 before wrapping, even though only `MAX_LIST_HEIGHT_PX`'s
   worth is ever visible at once (scrolling reveals the rest). Selection count and visible-row
@@ -153,6 +165,74 @@ supersession so the history stays legible.
   i.e. configured identically to the search list's `scroller` (same cap, same shrink-to-fit
   behavior, same no-visible-scrollbar policy) rather than a bespoke fixed-height variant.
 
+  **Superseded, see next entry** — still didn't work. Turns out `propagate-natural-height` +
+  `max-content-height` genuinely doesn't work with a `GtkTextView` child; this is a confirmed
+  upstream GTK bug, not a config mistake:
+  [gitlab.gnome.org/GNOME/gtk/-/issues/3515](https://gitlab.gnome.org/GNOME/gtk/-/issues/3515).
+  All three attempts above were chasing a mechanism that was never going to work for this child
+  type, which is also why the search list (plain, non-wrapping `Label` rows — unaffected by the
+  bug) was fine with the exact same properties the whole time.
+
+- **2026-08-09** — Rebuilt S2 (doc hub + Alt-h) from scratch on branch `s2/doc-hub-alt-h` off the
+  committed S1 baseline, now that the real root cause above is confirmed. `src/main.rs`'s
+  `set_doc_content` no longer uses `propagate-natural-height`/`max-content-height` on
+  `doc_scroller` at all — instead it calls `doc_view.measure(Orientation::Vertical,
+  WINDOW_WIDTH_PX)` to get the buffer's natural height at the fixed prompt width, clamps it to
+  `MAX_LIST_HEIGHT_PX` itself, and sets that as `doc_scroller`'s `size_request` directly,
+  sidestepping the buggy negotiation path entirely. `doc_view` keeps `hexpand(true)` +
+  `width_request(WINDOW_WIDTH_PX)` from the previous attempt (harmless, and gives `measure()` a
+  consistent width to agree with). Not yet confirmed by the user against a running build.
+
+  **Superseded same day, see next entry** — still grew past the screen for large text. The
+  manual `measure()` call apparently doesn't produce a reliable/small-enough number either
+  (or something further up the tree still isn't respecting the resulting `size_request`) —
+  another symptom of the same underlying GTK/TextView sizing unreliability, not a one-off
+  mistake this time.
+
+- **2026-08-09** — Feedback: stop trying to make the doc hub dynamic/shrink-to-fit at all —
+  "just give it a static height, no dynamics." This changes the design, not just the
+  implementation: the doc hub is no longer sized to its content in any way, at any point.
+  Implemented in `src/main.rs`: `doc_scroller` gets a plain `height_request(MAX_LIST_HEIGHT_PX)`
+  set once at construction in `build_ui` and never touched again; `set_doc_content` no longer
+  measures or resizes anything — it only sets the text, resets the cursor mark, and resets the
+  scroll position. Short output now leaves blank space below it in the hub instead of shrinking
+  the panel, which is the explicit tradeoff of "static, not dynamic."
+
+  **Superseded same day, see next entry** — still grew past the cap for long content; short
+  content correctly sat at the floor. That split (floor respected, ceiling not) was the clue
+  that finally pinned down the actual bug — see next entry.
+
+- **2026-08-09 (root cause found)** — Read GTK's own `gtk_scrolled_window_measure()` source
+  ([gtkscrolledwindow.c](https://github.com/GNOME/gtk/blob/main/gtk/gtkscrolledwindow.c)) after
+  the user asked to actually look up the widget's documentation instead of guessing again. Found
+  it: `need_child_size = propagate_natural_height || vscrollbar_policy == GTK_POLICY_NEVER`, and
+  when the vertical policy is `Never`, the ScrolledWindow sizes to fit **all** of the child's
+  content unconditionally — `min/max-content-height` is only honored in the `else` branch, i.e.
+  only when the policy allows an actual scrollbar. `doc_scroller` had
+  `vscrollbar_policy(PolicyType::Never)`, carried over from the search list's `scroller` (where
+  `Never` is fine, because that list's *content* is separately capped to `MAX_RESULTS` rows in
+  `refilter`, so it never had enough content to expose this). The doc hub has no such content
+  cap — it shows arbitrarily long captured `--help` output — so `Never` let it grow unbounded.
+  This is the real explanation for every previous doc-hub sizing attempt in this log: all of them
+  were trying to get `min/max-content-height` to apply while the policy setting silently disabled
+  that code path. Fixed in `src/main.rs`: `doc_scroller`'s `vscrollbar_policy` is now `Automatic`
+  (not `Never`), with `min_content_height(MAX_LIST_HEIGHT_PX)` == `max_content_height` for a
+  static (non-shrinking) height, per the previous entry's "static, not dynamic" feedback. A
+  scrollbar can now actually appear (GTK4's default overlay style — a thin auto-hiding indicator,
+  not permanently reserved space) for content taller than the cap, which is correct: this panel
+  is supposed to be scrollable.
+
+  Confirmed fixed by the user. Follow-up: now that the real bug (policy, not the shrink-to-fit
+  mechanism) is understood, asked whether shrink-to-fit could come back. Yes — the earlier
+  "static, not dynamic" ask was a scoping simplification to make the bug tractable, not a
+  rejection of shrink-to-fit itself. Restored `propagate_natural_height(true)` +
+  `min_content_height(0)` (keeping `max_content_height(MAX_LIST_HEIGHT_PX)` and
+  `vscrollbar_policy(Automatic)`) — i.e. the doc hub is now configured exactly like the search
+  list's `scroller`, both halves (shrink for short content, cap+scroll for long) working for the
+  same reason: `Automatic` lets GTK honor `min/max-content-height` at all, and
+  `propagate_natural_height` is what makes the natural size actually follow the content within
+  that range.
+
 - **2026-08-09 (S1, branch `s1-full-cycle` off `main`)** — Bug found while using the finished doc
   hub feature: cycling through S1's fuzzy-match list wraps around after only `MAX_RESULTS` (20)
   items, even with far more real matches (e.g. 1000). Selection should cycle through *every*
@@ -209,3 +289,20 @@ supersession so the history stays legible.
   `set_position(-1)` with `entry.select_region(-1, -1)` *after* `grab_focus()` — equal start/end
   bounds collapses any selection to a plain cursor at the end, and ordering it after grab_focus()
   is what makes it actually stick.
+
+- **2026-08-09 (S1)** — Feedback: drop the Tab-cycles-selection trial entirely — "no more of this
+  tab-to-scroll stuff" — and have Tab act like clicking the selected result instead (commit it to
+  the prompt), since that's more intuitive. Finalizes what the earlier entry called a trial, in a
+  different direction than either side of that trial went. Implemented in `src/main.rs`: factored
+  the click handler's commit logic out into `commit_to_prompt` (and row-lookup into
+  `selected_row_text`, also now shared with `selected_or_typed`), and `Tab`/`Shift-Tab` call it on
+  the currently-selected row instead of `move_selection`. Guarded to Search stage only — `list_box`
+  isn't cleared on the Search→Args transition, only hidden, so an unguarded Tab in Args stage could
+  commit a stale pre-space selection over whatever args the user has since typed.
+
+- **2026-08-09 (S1)** — Follow-up: both commit actions (click and Tab) should append a trailing
+  space so committing drops straight into Args stage (the doc hub), rather than leaving the user
+  to type the space themselves. Implemented in `src/main.rs`: `commit_to_prompt` now sets the
+  entry text to `"{name} "` instead of bare `name` — the cursor, placed at the end via
+  `select_region(-1, -1)`, then already sits past the program-name token, so `stage_for` reads it
+  as Args immediately.
