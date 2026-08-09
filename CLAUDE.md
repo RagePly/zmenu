@@ -31,20 +31,22 @@ confirm with the user if it doesn't obviously belong to one).
 ## Status
 
 S1 (app-search stage) is implemented in Rust with GTK4 + gtk4-layer-shell —
-see `src/main.rs`. Committed on `main` as the known-good baseline to fall
-back to if a feature branch goes sideways (see Version Control below).
+see `src/main.rs`.
 
-0.1.0 is done on branch `s2`, not yet merged to `main`: cursor-driven
+0.1.0's feature work is done and merged to `main`: cursor-driven
 Search/Args stage switch, Alt-h capture-to-doc-hub (shrink-to-fit, capped
 at the same height as the search list), multi-doc-per-program support per
 docs/SCOPE.md §5.5 (docs keyed on `[program, ...args]`, content-addressed
 storage in `docs/<md5>.txt` + a JSON index — see `src/doc_hub.rs`,
 longest-prefix-match default selection with a red title when the shown doc
-doesn't match what's typed, and Ctrl-Shift-Left/Right cycling), and
-Ctrl-jk/Ctrl-du doc hub scrolling. All of it — not just the scrolling —
-counts toward 0.1.0; merging `s2` into `main` is what closes the milestone
-out. Still outstanding: 0.2.0 (man-page lookup as the hub's first doc),
-0.3.0 (the argument-completion list — explicitly deferred, not forgotten).
+doesn't match what's typed, and Ctrl-Shift-Left/Right cycling),
+Ctrl-jk/Ctrl-du doc hub scrolling, click/Tab committing a result to the
+prompt, and the `--clean-cache` CLI flag (`src/cli.rs`, via `clap`).
+Currently going through docs/RELEASE_CHECKLIST.md on branch
+`release-0.1.0` before the milestone is considered fully closed. Still
+outstanding for later milestones: 0.2.0 (man-page lookup as the hub's
+first doc), 0.3.0 (the argument-completion list — explicitly deferred,
+not forgotten).
 
 A first attempt at the doc hub was built directly on `main`, ran into an
 unproductive multi-round bughunt over its height not being capped, and was
@@ -60,5 +62,11 @@ This repo uses git, with the intent that any feature/bugfix work that goes
 sideways can be reverted to a clean prior commit rather than hand-unwound.
 Commit at stable checkpoints (e.g., end of a working feature), not
 mid-bughunt. Milestone boundaries (docs/SCOPE.md §7) are the primary such
-checkpoints — a milestone closes when its last piece is confirmed working
-and merged to `main`.
+checkpoints — a milestone closes when its last piece is confirmed working,
+merged to `main`, and — starting with 0.1.0 — has been through
+[docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md) on a
+`release-X.Y.Z` branch. Never merge, rebase onto, or otherwise integrate
+work the user hasn't confirmed themselves; a multi-step instruction
+covering several such actions at once doesn't waive that — treat each
+integration step as needing its own go-ahead unless the user explicitly
+says otherwise for that specific sequence.
