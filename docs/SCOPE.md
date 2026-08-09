@@ -20,13 +20,18 @@ command line arguments with documentation visable at the prompt.
 - Useful - documentation and autocompletion should make it easier to instantly know what do write.
 - Better - this flow should be better than launching applications from the terminal
 
+Work toward these goals is now planned and sequenced via milestones — see §7 — rather than an
+open-ended feature list. Each milestone is a release boundary: working code merged to `main`,
+not a snapshot of in-progress work.
+
 ## 3. Feature List
 
 - Application fuzzy-finding [done] — S1, on `main`.
-- Bash autocompletion [planned] — arg-completion list, explicitly deferred, see §6.
-- Manpage rendering [planned] — doc hub's man-page-first doc; not started, see §5.5.
+- Bash autocompletion [planned, 0.3.0] — arg-completion list, see §6 and §7.
+- Manpage rendering [planned, 0.2.0] — doc hub's man-page-first doc; not started, see §5.5 and §7.
 - Custom output saving [done] — Alt-h capture, content-addressed storage + JSON index
   (`src/doc_hub.rs`), on branch `s2`, not yet merged to `main`.
+- Doc hub keyboard scrolling (Ctrl-jk/Ctrl-du) [planned, 0.1.0] — see §5.3 and §7.
 
 ## 4. Platform & Tech Constraints
 
@@ -203,4 +208,32 @@ until the typed args change again, at which point automatic selection takes back
   the first doc in cycle order.
 - (2026-08-09, §5.5) Cycle order for args-keyed docs (man page aside, once that exists)? Answer:
   alphabetical by key.
+
+## 7. Milestones
+
+Planning proceeds by milestone rather than an open-ended feature list (decided 2026-08-09). Each
+milestone is a **release boundary**: a point where the code is expected to be solid and working,
+not a work-in-progress snapshot — see CLAUDE.md's Version Control section for how that maps onto
+the git workflow already in use (feature branch → user confirms it works → merged to `main`).
+Merging a milestone's last piece into `main` is what closes it out.
+
+The doc hub foundation itself — Alt-h capture, content-addressed storage (§5.4), multi-doc
+keying/default-selection/cycling (§5.5) — is already built and confirmed on branch `s2`, not yet
+merged to `main`. It's the prerequisite all three named milestones below build on, but isn't
+itself one of them; merging `s2` is a housekeeping step, not a milestone deliverable.
+
+- **0.1.0 — Doc hub scrolling.** `Ctrl-j`/`Ctrl-k` (line) and `Ctrl-d`/`Ctrl-u` (page) scrolling
+  within the doc hub, per the keybinding table in §5.3. The smallest of the three named
+  milestones — everything it needs (the doc hub itself) already exists on `s2`.
+- **0.2.0 — Manpage support.** The doc hub's man-page lookup and rendering, sorting first in a
+  program's doc cycle, ahead of its args-keyed `--help` captures (§5.5's "man page, once
+  implemented, sorts first" rule, previously unimplemented).
+- **0.3.0 — Autocompletion.** The argument-completion panel below the prompt (§5.2's third S2
+  panel, `docs/SCOPE.md`'s original layout), including resolving the bash-completion-reuse open
+  question in §6 as part of the work, not before it.
+- **1.0.0 — Catch-all.** Everything not scheduled into 0.1.0–0.3.0: the remaining open questions
+  in §6 (e.g. `.desktop` entries as a fuzzy-match source), finalizing the Tab-direction trial
+  (docs/STYLE.md), and any other low-priority polish that turns up. Deliberately has no fixed
+  scope of its own — it's where leftover, lower-priority items land rather than blocking a named
+  milestone on them.
 
