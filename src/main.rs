@@ -311,8 +311,13 @@ fn refilter(
             let name = name.clone();
             move |_gesture, _n_press, _x, _y| {
                 entry.set_text(&name);
-                entry.set_position(-1);
                 entry.grab_focus();
+                // grab_focus() alone leaves the entire text selected (GTK's
+                // default focus-in behavior for entries) — select_region
+                // with equal bounds collapses that to a plain cursor, and
+                // has to run *after* grab_focus() to override it rather
+                // than the other way around.
+                entry.select_region(-1, -1);
             }
         });
         label.add_controller(click);

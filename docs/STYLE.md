@@ -199,3 +199,13 @@ supersession so the history stays legible.
   since they're guaranteed to fit); long lists get the real cap (and can't show a "gap" bug
   either way, since they already fill/exceed the space). Not a fix for the underlying GTK
   behavior, just a way to stay on whichever side of it doesn't matter for the current content.
+
+- **2026-08-09 (S1, same branch)** — Padding fix confirmed. New bug on the click-to-select
+  feature: the committed command text showed up with the whole thing text-selected (blue
+  drag-select highlight), not just a plain cursor — different from the fuzzy-match
+  bold/color highlighting, a literal `GtkEditable` selection. Cause: `entry.grab_focus()` in the
+  click handler triggers GTK's default select-all-on-focus behavior for entries, which ran after
+  the `set_position(-1)` call and clobbered it. Fixed in `src/main.rs`: replaced
+  `set_position(-1)` with `entry.select_region(-1, -1)` *after* `grab_focus()` — equal start/end
+  bounds collapses any selection to a plain cursor at the end, and ordering it after grab_focus()
+  is what makes it actually stick.
