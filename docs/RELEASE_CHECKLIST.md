@@ -11,3 +11,8 @@ note the release they were introduced for.
    tests at release time (confirm with `cargo test`, don't just assume from a quick grep) — but
    check every release, since that'll stop being true eventually and this step needs to actually
    run once it does.
+4. **Verify project documentation — scoped to `README.md` for 0.1.0.** (Since 0.1.0.) Confirm
+   the project description is current, install instructions work (`git clone` + `cargo install
+   --path .`), and the milestone list (short, topical names, 1.0.0 excluded — it's a catch-all,
+   not a topical milestone) has each entry's status (done/in-progress/planned) up to date. If
+   this step's scope grows beyond `README.md` in a later release, update this line to say so.
