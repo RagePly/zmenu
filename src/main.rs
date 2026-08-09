@@ -241,6 +241,7 @@ fn default_doc_index(docs: &[doc_hub::DocEntry], args: &[String], previous: Opti
 
 /// Pure rendering: shows `docs[index]` (or the empty-state placeholder if
 /// `docs` is empty) with no selection logic of its own.
+#[allow(clippy::too_many_arguments)]
 fn render_doc_hub_at(
     docs: &[doc_hub::DocEntry],
     index: usize,
@@ -778,7 +779,7 @@ fn refilter(
                     .map(|(score, indices)| (score, c, indices))
             })
             .collect();
-        scored.sort_by(|a, b| b.0.cmp(&a.0));
+        scored.sort_by_key(|s| std::cmp::Reverse(s.0));
         scored
             .into_iter()
             .map(|(_, c, indices)| (c.clone(), indices))
@@ -961,10 +962,10 @@ fn commit_to_prompt(entry: &gtk::Entry, name: &str) {
 /// stage, a list row selected earlier is stale (the list isn't even shown
 /// anymore) so it's ignored in favor of the full typed command + args.
 fn selected_or_typed(stage: Stage, list_box: &gtk::ListBox, entry: &gtk::Entry) -> Option<String> {
-    if stage == Stage::Search {
-        if let Some(text) = selected_row_text(list_box) {
-            return Some(text);
-        }
+    if stage == Stage::Search
+        && let Some(text) = selected_row_text(list_box)
+    {
+        return Some(text);
     }
     let text = entry.text().to_string();
     (!text.trim().is_empty()).then_some(text)

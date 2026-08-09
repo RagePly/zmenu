@@ -27,10 +27,10 @@ struct Index(HashMap<String, Vec<DocEntry>>);
 /// `$XDG_DATA_HOME/zmenu`, falling back to `~/.local/share/zmenu` per
 /// docs/SCOPE.md §5.4.
 fn data_dir() -> PathBuf {
-    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
-        if !xdg.is_empty() {
-            return PathBuf::from(xdg).join("zmenu");
-        }
+    if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
+        && !xdg.is_empty()
+    {
+        return PathBuf::from(xdg).join("zmenu");
     }
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
     PathBuf::from(home).join(".local/share/zmenu")
