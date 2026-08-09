@@ -183,3 +183,19 @@ supersession so the history stays legible.
   (`connect_released`) that sets the entry's text to that row's command, moves the cursor to the
   end (so args can be typed straight after, matching the existing space-triggers-S2 flow), and
   re-grabs focus on the entry. `refilter` now takes `entry` to wire this up per row.
+
+- **2026-08-09 (S1, same branch)** — The single-match gap bug (originally fixed by using
+  `vscrollbar_policy(Never)`, see the earlier 2026-08-09 "scroll-follow" entry) came back —
+  expected, since the very next fix in this log switched `scroller` to `Automatic` to fix the
+  window-height cap, and those two fixes turned out to directly conflict: `Never` avoids the gap
+  but breaks the cap for long lists; `Automatic` fixes the cap but reintroduces the gap for short
+  ones. Dug into GTK's C source again looking for a real "why", but this time the AI web-fetch
+  summaries contradicted each other and one was internally inconsistent (claimed `CLAMP` of an
+  already-small value against a 0–600 range somehow inflates it, which clamping cannot do) — not
+  trustworthy enough to build a fix on. Went pragmatic instead: `refilter` now flips
+  `scroller`'s `vscrollbar_policy` dynamically per call, `Never` when the row count is
+  conservatively estimated (`ROW_HEIGHT_ESTIMATE_PX = 30`) to fit under `MAX_LIST_HEIGHT_PX`
+  anyway, `Automatic` otherwise. Short lists get the no-gap behavior (and don't need the cap,
+  since they're guaranteed to fit); long lists get the real cap (and can't show a "gap" bug
+  either way, since they already fill/exceed the space). Not a fix for the underlying GTK
+  behavior, just a way to stay on whichever side of it doesn't matter for the current content.

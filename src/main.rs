@@ -29,6 +29,11 @@ const FALLBACK_MONITOR_SIZE_PX: (i32, i32) = (1920, 1080);
 /// Number of rows to keep visible past the selection before the list scrolls
 /// (vim `scrolloff`-style), on both the top and bottom edge.
 const SCROLL_MARGIN: i32 = 2;
+/// Conservative estimate of one result row's height (px: label line height +
+/// margins + CSS padding), used only to decide whether the list is short
+/// enough to safely use `PolicyType::Never` for the scrollbar — see
+/// `refilter`'s scrollbar-policy comment for why that matters.
+const ROW_HEIGHT_ESTIMATE_PX: i32 = 30;
 /// Color used to highlight fuzzy-matched characters: bold light blue, legible
 /// against the dark gruvbox-style background below.
 const MATCH_COLOR: &str = "#87cefa";
@@ -151,27 +156,14 @@ fn build_ui(app: &Application) {
     // No list is shown at all until there are matches (refilter toggles
     // visibility). propagate_natural_height + max_content_height makes the
     // scroller shrink to fit however many rows there are, capped at
-    // MAX_LIST_HEIGHT_PX.
-    //
-    // vscrollbar_policy must be Automatic, not Never: per
-    // gtk_scrolled_window_measure(), Never makes GTK size to fit ALL child
-    // content unconditionally, ignoring min/max-content-height entirely —
-    // that clamp is only honored when the policy allows an actual
-    // scrollbar. This used to be Never (to avoid a stray minimum-size gap
-    // Automatic reserves for the scrollbar chrome even when nothing's
-    // drawn — see docs/STYLE.md), which was harmless back when the list was
-    // capped to MAX_RESULTS rows and so never had enough content to expose
-    // it. Now that every match is kept (all of them selectable, see
-    // move_selection), an uncapped list would grow the window past the
-    // screen exactly like the doc hub did — same root cause, same fix.
-    // Scrolling past the cap is keyboard-driven (arrows/Tab/etc, see
-    // scroll_to_index), not a scroll wheel, so the scrollbar itself is
-    // mostly a visual affordance.
+    // MAX_LIST_HEIGHT_PX. vscrollbar_policy starts at Never but is flipped
+    // dynamically in `refilter` based on how many rows there are — see the
+    // comment there for why it can't just be one or the other.
     let scroller = gtk::ScrolledWindow::builder()
         .child(&list_box)
         .vexpand(false)
         .hscrollbar_policy(gtk::PolicyType::Never)
-        .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .vscrollbar_policy(gtk::PolicyType::Never)
         .propagate_natural_height(true)
         .min_content_height(0)
         .max_content_height(MAX_LIST_HEIGHT_PX)
@@ -342,6 +334,24 @@ fn refilter(
         });
     }
     scroller.set_visible(!top.is_empty());
+
+    // Scrollbar policy has to flip dynamically: `Never` gives the list its
+    // shrink-to-fit look with no stray gap for a short list (a
+    // `PolicyType::Automatic` scrollbar, even never drawn, makes GTK
+    // reserve extra minimum height for a handful of rows — the very gap
+    // this was `Never` to begin with), but per
+    // gtk_scrolled_window_measure(), `Never` also makes GTK ignore
+    // `max-content-height` entirely and grow to fit ALL rows, which is
+    // exactly wrong once there are more matches than fit in the cap. Using
+    // `Never` only while the list is conservatively short enough to be
+    // guaranteed under the cap anyway gets both: no gap when short, a real
+    // cap once it's long enough that "gap or not" isn't visible either way.
+    let likely_fits_uncapped = top.len() as i32 * ROW_HEIGHT_ESTIMATE_PX <= MAX_LIST_HEIGHT_PX;
+    scroller.set_vscrollbar_policy(if likely_fits_uncapped {
+        gtk::PolicyType::Never
+    } else {
+        gtk::PolicyType::Automatic
+    });
 
     *shown.borrow_mut() = top.into_iter().map(|(name, _)| name).collect();
 }
