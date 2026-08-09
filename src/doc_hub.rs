@@ -83,6 +83,17 @@ fn derive_key(command_line: &str) -> Option<(String, Vec<String>)> {
     Some((program, key))
 }
 
+/// Deletes all cached documentation — every captured-content file and the
+/// index that points to them — for the `--clean-cache` CLI flag. Not an
+/// error if there's nothing to delete (cache dir doesn't exist yet).
+pub fn clean_cache() -> std::io::Result<()> {
+    match fs::remove_dir_all(data_dir()) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
 /// All docs saved for `program`, sorted alphabetically by key (docs/SCOPE.md
 /// §5.5's cycling order — man page, once implemented, sorts first
 /// separately).

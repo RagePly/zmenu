@@ -1,6 +1,8 @@
 mod apps;
+mod cli;
 mod doc_hub;
 
+use clap::Parser;
 use fuzzy_matcher::skim::SkimMatcherV2;
 use fuzzy_matcher::FuzzyMatcher;
 use gtk::gio::prelude::ListModelExt;
@@ -99,6 +101,24 @@ separator {
 "#;
 
 fn main() -> glib::ExitCode {
+    // clap's Parser::parse() handles --help/--version itself (prints and
+    // exits) before this ever returns, so the GUI never launches for those
+    // either — only the explicit --clean-cache branch below needs its own
+    // early return.
+    let cli = cli::Cli::parse();
+    if cli.clean_cache {
+        return match doc_hub::clean_cache() {
+            Ok(()) => {
+                println!("zmenu: cache cleared.");
+                glib::ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("zmenu: failed to clear cache: {err}");
+                glib::ExitCode::FAILURE
+            }
+        };
+    }
+
     let app = Application::builder().application_id(APP_ID).build();
     app.connect_activate(build_ui);
     app.run()

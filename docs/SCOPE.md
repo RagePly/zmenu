@@ -220,9 +220,10 @@ Merging a milestone's last piece into `main` is what closes it out.
 
 - **0.1.0 — Doc hub, complete.** *(done, on branch `s2`, not yet merged to `main`)* Everything
   built on `s2` counts toward this milestone, not just its last piece: Alt-h capture,
-  content-addressed storage (§5.4), multi-doc keying/default-selection/cycling (§5.5), and
-  `Ctrl-j`/`Ctrl-k` (line) + `Ctrl-d`/`Ctrl-u` (page) doc hub scrolling (§5.3). Closes out once
-  `s2` is merged to `main`.
+  content-addressed storage (§5.4), multi-doc keying/default-selection/cycling (§5.5),
+  `Ctrl-j`/`Ctrl-k` (line) + `Ctrl-d`/`Ctrl-u` (page) doc hub scrolling (§5.3), click/Tab
+  committing a result to the prompt, and the `--clean-cache` CLI flag (§8) that manages this
+  milestone's own cache. Closes out once `s2` is merged to `main`.
 - **0.2.0 — Manpage support.** The doc hub's man-page lookup and rendering, sorting first in a
   program's doc cycle, ahead of its args-keyed `--help` captures (§5.5's "man page, once
   implemented, sorts first" rule, previously unimplemented).
@@ -230,8 +231,18 @@ Merging a milestone's last piece into `main` is what closes it out.
   panel, `docs/SCOPE.md`'s original layout), including resolving the bash-completion-reuse open
   question in §6 as part of the work, not before it.
 - **1.0.0 — Catch-all.** Everything not scheduled into 0.1.0–0.3.0: the remaining open questions
-  in §6 (e.g. `.desktop` entries as a fuzzy-match source), finalizing the Tab-direction trial
-  (docs/STYLE.md), and any other low-priority polish that turns up. Deliberately has no fixed
-  scope of its own — it's where leftover, lower-priority items land rather than blocking a named
-  milestone on them.
+  in §6 (e.g. `.desktop` entries as a fuzzy-match source), and any other low-priority polish that
+  turns up. Deliberately has no fixed scope of its own — it's where leftover, lower-priority
+  items land rather than blocking a named milestone on them.
+
+## 8. Command-Line Interface
+
+zmenu itself (not the in-prompt command typing) takes CLI flags, parsed with `clap` (derive API)
+for formatted `--help`/`--version`/error output for free rather than hand-rolling it. `--help`
+and `--version` are provided by `clap` automatically and, like every other flag in this section,
+never launch the GUI — they're handled and the process exits before a `gtk::Application` is ever
+constructed.
+
+- `--clean-cache` — deletes all cached documentation (§5.4/§5.5: every content-addressed file
+  under `docs/` plus `index.json`) and exits. Not an error if there's nothing to delete.
 
