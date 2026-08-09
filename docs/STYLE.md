@@ -32,10 +32,11 @@ supersession so the history stays legible.
   above the prompt; less relevant matches are further up. Default selection on a fresh query is
   the closest match (bottom row), and the list auto-scrolls to show the bottom by default.
   Consequence: paging through less-relevant results scrolls *up*, not down.
-- **Tab direction (trial, not finalized)**: `Tab` moves the selection up (toward the closer
-  matches) and `Shift-Tab` moves it down — a reversed, self-contained pair, opposite of
-  `Up`/`Down` respectively. `Up`/`Ctrl-n`/`Ctrl-p` are unchanged. This is explicitly a trial the
-  user wants to feel out, not a settled decision — don't treat it as final until confirmed.
+- **Tab commits, doesn't cycle (finalized, supersedes the earlier trial)**: `Tab`/`Shift-Tab` no
+  longer move the selection at all — in Search stage they commit the selected result into the
+  prompt, exactly like clicking it (same `commit_to_prompt` codepath). `Up`/`Down`/`Ctrl-n`/`Ctrl-p`
+  remain the only selection-movement keys. No-op in Args stage (a stale `list_box` selection from
+  before the space was typed must never leak into the prompt over typed args).
 - **S1/S2 stage rule (prompt cursor)**: the fzf search list is shown exactly when a character
   typed *right now* would land inside the program-name token — i.e. cursor at or before the
   separating space. Typing the space itself immediately switches to the doc hub (S2); there is
@@ -285,3 +286,13 @@ supersession so the history stays legible.
   `set_position(-1)` with `entry.select_region(-1, -1)` *after* `grab_focus()` — equal start/end
   bounds collapses any selection to a plain cursor at the end, and ordering it after grab_focus()
   is what makes it actually stick.
+
+- **2026-08-09 (S1)** — Feedback: drop the Tab-cycles-selection trial entirely — "no more of this
+  tab-to-scroll stuff" — and have Tab act like clicking the selected result instead (commit it to
+  the prompt), since that's more intuitive. Finalizes what the earlier entry called a trial, in a
+  different direction than either side of that trial went. Implemented in `src/main.rs`: factored
+  the click handler's commit logic out into `commit_to_prompt` (and row-lookup into
+  `selected_row_text`, also now shared with `selected_or_typed`), and `Tab`/`Shift-Tab` call it on
+  the currently-selected row instead of `move_selection`. Guarded to Search stage only — `list_box`
+  isn't cleared on the Search→Args transition, only hidden, so an unguarded Tab in Args stage could
+  commit a stale pre-space selection over whatever args the user has since typed.

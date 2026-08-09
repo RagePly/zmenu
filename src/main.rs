@@ -692,16 +692,19 @@ fn build_ui(app: &Application) {
                     move_selection(&list_box, &scroller, shown.borrow().len(), 1);
                     glib::Propagation::Stop
                 }
-                // Trial: Tab moves the selection up (toward the closer
-                // matches at the bottom), opposite of its old pairing with
-                // Down; Shift-Tab moves down, opposite of Tab — see
-                // docs/STYLE.md.
-                gdk::Key::Tab => {
-                    move_selection(&list_box, &scroller, shown.borrow().len(), -1);
-                    glib::Propagation::Stop
-                }
-                gdk::Key::ISO_Left_Tab => {
-                    move_selection(&list_box, &scroller, shown.borrow().len(), 1);
+                // Tab/Shift-Tab no longer cycle the selection (that was a
+                // trial, see docs/STYLE.md) — in Search stage they commit
+                // the selected result into the prompt, same as clicking it.
+                // Scoped to Search stage only: in Args stage list_box can
+                // still hold a stale selection from before the space was
+                // typed (its rows aren't cleared on stage switch, just
+                // hidden), and committing that would clobber typed args.
+                gdk::Key::Tab | gdk::Key::ISO_Left_Tab
+                    if stage_for(&entry.text(), entry.position()) == Stage::Search =>
+                {
+                    if let Some(name) = selected_row_text(&list_box) {
+                        commit_to_prompt(&entry, &name);
+                    }
                     glib::Propagation::Stop
                 }
                 gdk::Key::Up => {
@@ -777,19 +780,14 @@ fn refilter(
         // Clicking a row commits that command into the prompt (cursor at
         // the end, so args can be typed straight after), same as if the
         // user had typed it out themselves — it doesn't launch on its own.
+        // Tab does the same thing to the currently-selected row instead of
+        // cycling the selection — see key_controller.
         let click = gtk::GestureClick::new();
         click.connect_released({
             let entry = entry.clone();
             let name = name.clone();
             move |_gesture, _n_press, _x, _y| {
-                entry.set_text(&name);
-                entry.grab_focus();
-                // grab_focus() alone leaves the entire text selected (GTK's
-                // default focus-in behavior for entries) — select_region
-                // with equal bounds collapses that to a plain cursor, and
-                // has to run *after* grab_focus() to override it rather
-                // than the other way around.
-                entry.select_region(-1, -1);
+                commit_to_prompt(&entry, &name);
             }
         });
         label.add_controller(click);
@@ -913,16 +911,36 @@ fn scroll_doc_hub(doc_scroller: &gtk::ScrolledWindow, doc_panel: &gtk::Box, page
     adj.set_value(new_value.clamp(0.0, (adj.upper() - adj.page_size()).max(0.0)));
 }
 
+/// The currently-selected row's command text, if any.
+fn selected_row_text(list_box: &gtk::ListBox) -> Option<String> {
+    let row = list_box.selected_row()?;
+    let label = row.child()?.downcast::<gtk::Label>().ok()?;
+    Some(label.text().to_string())
+}
+
+/// Commits `name` into the prompt — clicking a result and pressing Tab on
+/// the selected one both do this. Sets the text, focuses the entry, and
+/// collapses the cursor to a plain one at the end rather than the full-text
+/// selection `grab_focus()` leaves by default (see `select_region`'s call
+/// site ordering below).
+fn commit_to_prompt(entry: &gtk::Entry, name: &str) {
+    entry.set_text(name);
+    entry.grab_focus();
+    // grab_focus() alone leaves the entire text selected (GTK's default
+    // focus-in behavior for entries) — select_region with equal bounds
+    // collapses that to a plain cursor, and has to run *after* grab_focus()
+    // to override it rather than the other way around.
+    entry.select_region(-1, -1);
+}
+
 /// The command to launch on Enter. In `Search` stage, prefers the selected
 /// fuzzy-match row (falling back to whatever's typed if none); in `Args`
 /// stage, a list row selected earlier is stale (the list isn't even shown
 /// anymore) so it's ignored in favor of the full typed command + args.
 fn selected_or_typed(stage: Stage, list_box: &gtk::ListBox, entry: &gtk::Entry) -> Option<String> {
     if stage == Stage::Search {
-        if let Some(row) = list_box.selected_row() {
-            if let Some(label) = row.child().and_then(|w| w.downcast::<gtk::Label>().ok()) {
-                return Some(label.text().to_string());
-            }
+        if let Some(text) = selected_row_text(list_box) {
+            return Some(text);
         }
     }
     let text = entry.text().to_string();
