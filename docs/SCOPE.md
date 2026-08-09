@@ -22,10 +22,11 @@ command line arguments with documentation visable at the prompt.
 
 ## 3. Feature List
 
-- Application fuzzy-finding [planned]
-- Bash autocompletion [planned]
-- Manpage rendering [planned]
-- Custom output saving [planned]
+- Application fuzzy-finding [done] — S1, on `main`.
+- Bash autocompletion [planned] — arg-completion list, explicitly deferred, see §6.
+- Manpage rendering [planned] — doc hub's man-page-first doc; not started, see §5.5.
+- Custom output saving [done] — Alt-h capture, content-addressed storage + JSON index
+  (`src/doc_hub.rs`), on branch `s2`, not yet merged to `main`.
 
 ## 4. Platform & Tech Constraints
 
