@@ -190,7 +190,7 @@ fn build_ui(app: &Application) {
     // index without re-parsing widgets.
     let shown: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
 
-    refilter("", &candidates, &list_box, &scroller, &shown);
+    refilter("", &candidates, &list_box, &scroller, &shown, &entry);
 
     entry.connect_changed({
         let candidates = candidates.clone();
@@ -198,7 +198,7 @@ fn build_ui(app: &Application) {
         let scroller = scroller.clone();
         let shown = shown.clone();
         move |entry| {
-            refilter(&entry.text(), &candidates, &list_box, &scroller, &shown);
+            refilter(&entry.text(), &candidates, &list_box, &scroller, &shown, entry);
         }
     });
 
@@ -268,6 +268,7 @@ fn refilter(
     list_box: &gtk::ListBox,
     scroller: &gtk::ScrolledWindow,
     shown: &RefCell<Vec<String>>,
+    entry: &gtk::Entry,
 ) {
     while let Some(child) = list_box.first_child() {
         list_box.remove(&child);
@@ -308,6 +309,22 @@ fn refilter(
         label.set_margin_end(8);
         label.set_margin_top(4);
         label.set_margin_bottom(4);
+
+        // Clicking a row commits that command into the prompt (cursor at
+        // the end, so args can be typed straight after), same as if the
+        // user had typed it out themselves — it doesn't launch on its own.
+        let click = gtk::GestureClick::new();
+        click.connect_released({
+            let entry = entry.clone();
+            let name = name.clone();
+            move |_gesture, _n_press, _x, _y| {
+                entry.set_text(&name);
+                entry.set_position(-1);
+                entry.grab_focus();
+            }
+        });
+        label.add_controller(click);
+
         list_box.append(&label);
     }
     // Default selection is the closest match, now the last (bottom) row.

@@ -175,3 +175,11 @@ supersession so the history stays legible.
   the same change: `vscrollbar_policy(Automatic)` instead of `Never`, so `min/max-content-height`
   is actually honored. Scrolling past the cap is keyboard-only here (arrows/Tab/Ctrl-n·p, not a
   scroll wheel) — the resulting scrollbar is mostly a visual affordance, not the input mechanism.
+
+- **2026-08-09 (S1, branch `s1-click-to-select` off `main`)** — Both bugs above confirmed fixed
+  and merged. New feedback: clicking a command in the result list should commit it into the
+  prompt (replacing whatever's typed), same as if it had been typed out — not launch it directly.
+  Implemented in `src/main.rs`: each row's `Label` gets a `GtkGestureClick`
+  (`connect_released`) that sets the entry's text to that row's command, moves the cursor to the
+  end (so args can be typed straight after, matching the existing space-triggers-S2 flow), and
+  re-grabs focus on the entry. `refilter` now takes `entry` to wire this up per row.
