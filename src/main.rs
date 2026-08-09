@@ -668,6 +668,26 @@ fn build_ui(app: &Application) {
                     doc_panel.set_visible(true);
                     glib::Propagation::Stop
                 }
+                // Doc hub scrolling — docs/SCOPE.md §5.3. Intercepted
+                // unconditionally (not gated on Args stage) so these always
+                // shadow GtkEntry's own Ctrl-k/Ctrl-u (delete to end/start
+                // of line); scroll_doc_hub no-ops if the hub isn't shown.
+                gdk::Key::j if ctrl => {
+                    scroll_doc_hub(&doc_scroller, &doc_panel, false, 1);
+                    glib::Propagation::Stop
+                }
+                gdk::Key::k if ctrl => {
+                    scroll_doc_hub(&doc_scroller, &doc_panel, false, -1);
+                    glib::Propagation::Stop
+                }
+                gdk::Key::d if ctrl => {
+                    scroll_doc_hub(&doc_scroller, &doc_panel, true, 1);
+                    glib::Propagation::Stop
+                }
+                gdk::Key::u if ctrl => {
+                    scroll_doc_hub(&doc_scroller, &doc_panel, true, -1);
+                    glib::Propagation::Stop
+                }
                 gdk::Key::Down => {
                     move_selection(&list_box, &scroller, shown.borrow().len(), 1);
                     glib::Propagation::Stop
@@ -872,6 +892,25 @@ fn scroll_to_index(scroller: &gtk::ScrolledWindow, index: i32, len: usize) {
     }
 
     adj.set_value(new_value.clamp(0.0, upper - page_size));
+}
+
+/// Scrolls the doc hub by one line (`page: false`) or one page (`page:
+/// true`), per docs/SCOPE.md §5.3's Ctrl-jk/Ctrl-du. Uses the
+/// `ScrolledWindow`'s own `step_increment`/`page_increment` — `GtkTextView`
+/// keeps these tied to its actual line height, so this doesn't need its own
+/// pixel-height guess the way `scroll_to_index` above does for the flat
+/// list. No-op if the doc hub isn't currently shown, so Ctrl-j/k/d/u are
+/// still safe to intercept unconditionally in the key handler (needed
+/// regardless of visibility, to shadow `GtkEntry`'s own destructive
+/// emacs-style Ctrl-k/Ctrl-u — delete to end/start of line).
+fn scroll_doc_hub(doc_scroller: &gtk::ScrolledWindow, doc_panel: &gtk::Box, page: bool, delta: i32) {
+    if !doc_panel.is_visible() {
+        return;
+    }
+    let adj = doc_scroller.vadjustment();
+    let step = if page { adj.page_increment() } else { adj.step_increment() };
+    let new_value = adj.value() + step * delta as f64;
+    adj.set_value(new_value.clamp(0.0, (adj.upper() - adj.page_size()).max(0.0)));
 }
 
 /// The command to launch on Enter. In `Search` stage, prefers the selected
