@@ -451,6 +451,16 @@ fn doc_panel_entries(program: &str, man_cache: &ManPageCache) -> Vec<DocPanelEnt
             .into_iter()
             .map(DocPanelEntry::Captured),
     );
+
+    eprintln!(
+        "zmenu: debug: doc_panel_entries program={program:?} entries=[{}]",
+        entries
+            .iter()
+            .map(|e| format!("{{key={:?} is_man={} title={:?}}}", e.key(), e.is_man(), e.title()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+
     entries
 }
 
@@ -463,13 +473,34 @@ fn doc_panel_entries(program: &str, man_cache: &ManPageCache) -> Vec<DocPanelEnt
 /// tie" behavior: man entries sort first in `doc_panel_entries`, so without
 /// this the tie would silently go the other way (docs/SCOPE.md §5.6).
 fn default_doc_index(docs: &[DocPanelEntry], args: &[String], previous: Option<usize>) -> usize {
-    docs.iter()
+    let candidates: Vec<(usize, &[String], bool)> = docs
+        .iter()
         .enumerate()
         .filter(|(_, d)| is_prefix(d.key(), args))
-        .max_by_key(|(_, d)| (d.key().len(), d.is_man()))
-        .map(|(i, _)| i)
+        .map(|(i, d)| (i, d.key(), d.is_man()))
+        .collect();
+
+    let index = candidates
+        .iter()
+        .copied()
+        .max_by_key(|(_, key, is_man)| (key.len(), *is_man))
+        .map(|(i, _, _)| i)
         .or_else(|| previous.filter(|&i| i < docs.len()))
-        .unwrap_or(0)
+        .unwrap_or(0);
+
+    eprintln!(
+        "zmenu: debug: default_doc_index args={args:?} candidates=[{}] previous={previous:?} -> chosen_index={index} chosen={{key={:?} is_man={} title={:?}}}",
+        candidates
+            .iter()
+            .map(|(i, key, is_man)| format!("{{i={i} key={key:?} is_man={is_man}}}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+        docs.get(index).map(|d| d.key()),
+        docs.get(index).map(|d| d.is_man()).unwrap_or(false),
+        docs.get(index).map(|d| d.title())
+    );
+
+    index
 }
 
 /// Pure rendering: shows `docs[index]` (or the empty-state placeholder if
@@ -523,8 +554,22 @@ fn render_doc_hub(
 
     let mut selections = selections.borrow_mut();
     let index = match selections.get(program) {
-        Some(sel) if sel.args == args => sel.index,
-        previous => default_doc_index(&docs, args, previous.map(|s| s.index)),
+        Some(sel) if sel.args == args => {
+            eprintln!(
+                "zmenu: debug: render_doc_hub program={program:?} args={args:?} \
+                 -> STICKY (kept cached index={} from sel.args={:?})",
+                sel.index, sel.args
+            );
+            sel.index
+        }
+        previous => {
+            eprintln!(
+                "zmenu: debug: render_doc_hub program={program:?} args={args:?} \
+                 -> RECOMPUTE (previous={:?})",
+                previous.map(|s| (s.index, &s.args))
+            );
+            default_doc_index(&docs, args, previous.map(|s| s.index))
+        }
     };
     selections.insert(
         program.to_string(),
@@ -1347,10 +1392,47 @@ fn launch(command_line: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::completed_subcommand_tokens;
+    use super::{completed_subcommand_tokens, default_doc_index, doc_hub, DocPanelEntry};
 
     fn v(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn man(key: &[&str]) -> DocPanelEntry {
+        DocPanelEntry::Man {
+            key: v(key),
+            title: format!("man {}", key.join("-")),
+            content: String::new(),
+        }
+    }
+
+    fn captured(key: &[&str]) -> DocPanelEntry {
+        DocPanelEntry::Captured(doc_hub::DocEntry {
+            command: key.join(" "),
+            key: v(key),
+            content_hash: "unused-in-these-tests".to_string(),
+        })
+    }
+
+    #[test]
+    fn longer_prefix_wins_regardless_of_kind() {
+        // args = ["b", "c"]: a captured doc keyed ["b"] beats a man page
+        // keyed [] (the program's own top-level page) — longer prefix wins
+        // no matter which kind it is.
+        let docs = vec![man(&[]), captured(&["b"])];
+        assert_eq!(default_doc_index(&docs, &v(&["b", "c"]), None), 1);
+    }
+
+    #[test]
+    fn man_page_wins_a_tied_prefix_length() {
+        // args = ["b", "c"]: a man page keyed ["b"] and a captured doc also
+        // keyed ["b"] are tied in specificity — the man page wins the tie.
+        let docs = vec![captured(&["b"]), man(&["b"])];
+        assert_eq!(default_doc_index(&docs, &v(&["b", "c"]), None), 1);
+
+        // Order in the list shouldn't matter for the tie-break.
+        let docs = vec![man(&["b"]), captured(&["b"])];
+        assert_eq!(default_doc_index(&docs, &v(&["b", "c"]), None), 0);
     }
 
     #[test]
