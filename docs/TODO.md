@@ -17,15 +17,17 @@ file tracks what's left, not history; see docs/LOGS.md for the reasoning behind 
 
 See docs/SCOPE.md §5.6 for the full design.
 
-- [ ] `man <name>` lookup, run on a background thread so S2 never blocks on it (§5.6 "Fetching")
-- [ ] Fetched lazily on S2 entry only — no pre-fetching for every `PATH` binary (§5.6 "Fetching")
-- [ ] Rendered as plain text wrapped to the doc hub's actual column width (`MANWIDTH`, derived
-      from Pango font metrics, not a guess), overstrike sequences stripped (§5.6 "Rendering")
-- [ ] Man entries merged into the existing per-program doc list/cycle, sorting first ahead of
-      captured `--help` docs (SCOPE.md §5.5's "man page sorts first" rule, now implemented)
-- [ ] Adaptive-manpage (`Alt-m`): subcommand-path lookup (`git commit` → `git-commit`), keyed like
-      a captured doc so it participates in the same prefix/staleness/cycling logic, with a brief
-      failure message and fallback on a miss (§5.6 "Adaptive-manpage")
+- [x] `man <name>` lookup, run on a background thread so S2 never blocks on it (§5.6 "Fetching")
+- [x] Fetched lazily on S2 entry only — no pre-fetching for every `PATH` binary (§5.6 "Fetching"),
+      plus automatically once a typed subcommand word is complete (§5.6 "Adaptive-manpage")
+- [ ] **Rendered as plain text wrapped to the doc hub's actual column width** (`MANWIDTH`) — still
+      too wide in the real app (§5.6 "Rendering"); confirmed not fixed yet, next up
+- [x] Man entries merged into the existing per-program doc list/cycle, ordered by relevance to the
+      typed args (candidates first, longest/most-specific first, man-before-captured tie-break —
+      SCOPE.md §5.5 "Doc ordering"/"Cycling", confirmed working against a real repro)
+- [x] Adaptive-manpage (`Alt-m`): subcommand-path lookup (`git commit` → `git-commit`), keyed like
+      a captured doc so it participates in the same ordering/staleness/cycling logic, with a brief
+      failure message and fallback on a miss (§5.6 "Adaptive-manpage") — confirmed working
 - [x] **Refactor the project's docstrings and README.md**, per docs/FEEDBACK.md's 0.1.0 review
       (see docs/LOGS.md for the dated entry). Still outstanding from that pass:
   - Add a real screenshot/gif of the doc hub to the README (left as a placeholder — needs a

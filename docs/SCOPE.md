@@ -159,24 +159,35 @@ programs to their docs:
   Capturing the same `(program, key)` again replaces that entry (and its content file target) —
   entries aren't accumulated as duplicates.
 
-**Which doc is shown by default.** While in S2, look at all docs saved under the current program
-and compare each one's key against the tokens currently typed after the program name:
+**Doc ordering, and which one is shown by default.** All of a program's docs — man pages and
+captured `--help` docs alike (§5.6) — are ranked by *one shared relevance ordering* against the
+tokens currently typed after the program name. Default-selection and cycling (below) both just
+read off this same order rather than each implementing their own notion of "best match"; keeping
+that as two independent implementations is exactly what let them silently disagree in practice
+(see docs/LOGS.md, 2026-08-10, "cycling ignored args relevance entirely").
+
+The ordering itself:
 - A saved key is a **candidate** if it's a prefix of the currently-typed args (token-for-token,
   in order). E.g. typed `pacman -Q abc` → tokens after program are `[-Q, abc]` → key `[-Q]` is a
-  prefix (candidate), key `[-S]` is not.
-- If there are candidates, show the one with the **longest** key (most specific match wins).
-- If there are no candidates but the program has at least one saved doc, show *some* doc anyway
-  (see "Title" below for why) rather than falling back to the empty-state placeholder — falling
-  back to whichever doc is currently selected by cycling (§ below) if one is, otherwise the first
-  doc for the program in cycle order.
-- Only show the "no documentation captured yet" placeholder (already implemented) when the
-  program has *zero* saved docs at all.
-- Re-run this selection (candidates → longest-prefix, discarding any manual cycle override) every
-  time the typed args change — same principle as S1's selection resetting on every keystroke. This
-  also has to re-run whenever the set of available docs for the program changes with the args
-  unchanged — most notably a man page landing asynchronously after a background fetch (§5.6) — not
-  just when args change: a cached selection computed before a more specific doc existed must not
-  keep outranking it once it does.
+  candidate, key `[-S]` is not.
+- Candidates sort first, ranked by **longest key wins** (most specific match). A man page and a
+  captured doc tied at the same key length are tie-broken **in the man page's favor** — it's the
+  more authoritative source (§5.6); no tie-break is needed between two docs of the same kind,
+  since a program can't have two captured docs or two man pages with an identical key (§5.4/§5.6
+  keying replaces rather than duplicates on a repeat capture/fetch).
+- Non-candidates (docs for a *different* subcommand of the same program) sort after every
+  candidate, ordered alphabetically by key, same man-before-captured tie-break.
+
+**Default selection** is simply the *first* entry in this order:
+- If that first entry is actually a candidate, show it.
+- If it isn't (no saved doc matches the typed args at all), fall back to whichever doc is
+  currently selected by cycling if one is, otherwise still the first entry in this order — never
+  the empty-state placeholder unless the program has *zero* saved docs at all (only that case
+  shows the "no documentation captured yet" placeholder).
+- Re-run this selection every time the typed args change, *or* whenever the set of available docs
+  for the program changes with the args unchanged — most notably a man page landing asynchronously
+  after a background fetch (§5.6): a selection computed before a more specific doc existed must
+  not keep outranking it once that doc exists.
 
 **Title / header.** The doc hub gets a one-line header above the existing scrollable content,
 separated by a horizontal rule, same font size as the body (not a bigger "heading" style):
@@ -188,30 +199,26 @@ separated by a horizontal rule, same font size as the body (not a bigger "headin
   then typing `docker image ls`: the `docker build` doc is still shown (better than nothing) but
   flagged red since it doesn't actually apply to what's currently typed.
 
-**Cycling.** `Ctrl-Shift-Left` / `Ctrl-Shift-Right` (already listed in §5.3) cycle through *all*
-saved docs for the current program (not just prefix candidates), ordered by relevance to the
-currently-typed args, not a fixed program-wide order: prefix-matching candidates first, longest
-(most specific) first among those, man before captured on a tie; everything else (docs for a
-*different* subcommand of the same program) follows, alphabetical by key, same man-before-captured
-tie-break. This means cycling from the best match for what's typed reaches the *next-best* match
-for that same subcommand before it ever reaches a doc for an unrelated one — e.g. typing `git log`
-and cycling right from `man git-log` reaches `git log --help` next, not `git add --help` (a
-fixed man-then-alphabetical order, tried first, got this wrong: an unrelated subcommand's docs
-could sort ahead of the current one's own less-specific-but-still-relevant match). Manually
-cycling overrides the automatic longest-prefix selection until the typed args change again, at
-which point automatic selection takes back over.
+**Cycling.** `Ctrl-Shift-Left` / `Ctrl-Shift-Right` (already listed in §5.3) step
+backward/forward through *all* saved docs for the current program (not just candidates), walking
+the exact same relevance ordering default-selection reads its first entry from, above — never a
+fixed program-wide order independent of what's typed. So cycling from the default (best) match
+reaches the *next-best* match for that same subcommand before it ever reaches a doc for a
+completely different one — e.g. typing `git log` and cycling right from `man git-log` reaches
+`git log --help` next, not `git add --help`. (A first implementation kept cycling on its own fixed
+man-then-alphabetical order instead of this shared one, which is exactly how an unrelated
+subcommand's docs could sort ahead of the current one's own less-specific-but-still-relevant
+match — see docs/LOGS.md, 2026-08-10.) Manually cycling overrides automatic default-selection
+until the typed args change again, at which point automatic selection takes back over.
 
 ### 5.6 Man Pages
 
-Man pages slot into the same key/prefix/cycling machinery §5.5 already describes for captured
+Man pages slot into the same key/prefix/ordering machinery §5.5 already describes for captured
 `--help` docs, rather than being a bolted-on separate panel — a man entry's "key" is an args
-prefix exactly like a captured doc's, so the existing longest-prefix default-selection, staleness
-(red title), and cycling logic apply to both uniformly with no special-casing. One addition to
-§5.5's default-selection rule: when a man entry and a captured entry are tied for longest matching
-key (most commonly both empty, e.g. the plain per-program man page vs. a captured bare `--help`
-with no args), the **man page wins the tie** — it's the more authoritative source. A strictly more
-specific captured doc (longer key) still wins outright, tie-breaking only applies at equal
-specificity.
+prefix exactly like a captured doc's, so §5.5's ordering (default-selection, cycling, staleness/red
+title, and the man-wins-a-tie rule) applies to both kinds uniformly with no special-casing. The
+most common tie is both empty keys — the plain per-program man page vs. a captured bare `--help`
+with no other args — but the rule is the same at any equal key length.
 
 **Fetching.** No man page is looked up until the program it belongs to is actually current in S2
 — never eagerly for every binary on `PATH`, and never before S2 is entered. The lookup itself
@@ -248,10 +255,10 @@ those leading tokens. It triggers two ways:
   position — same as `Alt-h`'s cursor independence — useful to force the lookup without needing to
   retype a trailing space.
 
-Either way, once resolved it's just another entry in the program's doc list — the existing
-longest-prefix selection already prefers it over a less-specific match for as long as the typed
-args still start with that subcommand path, and treats it as any other doc (including red-titling
-it stale) once they don't; no separate "manually pinned" state is needed. On a lookup miss (no such
+Either way, once resolved it's just another entry in the program's doc list — §5.5's shared
+ordering already prefers it over a less-specific match for as long as the typed args still start
+with that subcommand path, and treats it as any other doc (including red-titling it stale) once
+they don't; no separate "manually pinned" state is needed. On a lookup miss (no such
 page), `Alt-m` briefly shows a message saying so before falling back to whatever the normal
 selection would already be showing (a matching captured doc, a less-specific man page, or the
 empty-state placeholder) — pressing it never leaves the hub worse off than before. The automatic
