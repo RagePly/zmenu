@@ -616,9 +616,23 @@ fn completed_subcommand_tokens(text: &str, cursor: i32) -> Vec<String> {
 /// Re-renders the doc hub for whatever's actually in `entry` right now,
 /// rather than trusting values captured when a background fetch was kicked
 /// off — the prompt may have moved on by the time the fetch lands.
+/// Re-renders the doc hub for whatever's actually in `entry` right now,
+/// rather than trusting values captured when a background fetch was kicked
+/// off — the prompt may have moved on by the time it lands. Always clears
+/// any cached selection for the program first, forcing a fresh
+/// longest-prefix auto-selection instead of `render_doc_hub`'s normal
+/// "keep it if args are unchanged" stickiness: every caller here
+/// represents new information becoming available (a capture or man page
+/// fetch just landed) or an explicit re-evaluate request (`Alt-h`/`Alt-m`),
+/// not an incidental re-render like a cursor move — reusing a selection
+/// computed *before* that new doc existed is exactly how a freshly-landed,
+/// more specific man page (e.g. `git-commit` completing after `git`'s own
+/// page was already showing) failed to displace it (docs/SCOPE.md §5.6).
 fn rerender_doc_hub(entry: &gtk::Entry, doc_selections: &RefCell<DocSelections>, man_cache: &ManPageCache, hub: &DocHub) {
     let text = entry.text();
-    render_doc_hub(program_name(&text), &args_tail(&text), doc_selections, man_cache, hub);
+    let program = program_name(&text);
+    doc_selections.borrow_mut().remove(program);
+    render_doc_hub(program, &args_tail(&text), doc_selections, man_cache, hub);
 }
 
 /// Refreshes whichever of the search list / doc hub the current stage calls
@@ -915,10 +929,9 @@ fn build_ui(app: &Application) {
                 gdk::Key::h if alt => {
                     let text = entry.text();
                     if doc_hub::capture_help(&text).is_some() {
-                        // Force a fresh auto-selection (the new/updated
-                        // capture should generally become the shown doc)
-                        // rather than keeping whatever was selected before.
-                        doc_selections.borrow_mut().remove(program_name(&text));
+                        // rerender_doc_hub forces a fresh auto-selection —
+                        // the new/updated capture should generally become
+                        // the shown doc, not whatever was selected before.
                         rerender_doc_hub(&entry, &doc_selections, &man_cache.borrow(), &hub);
                         scroller.set_visible(false);
                         hub.panel.set_visible(true);
@@ -955,7 +968,6 @@ fn build_ui(app: &Application) {
                                 man_cache.borrow().get(&program).and_then(|m| m.get(&key)),
                                 Some(ManPageState::Found(_))
                             );
-                            doc_selections.borrow_mut().remove(&program);
                             if found {
                                 rerender_doc_hub(&entry, &doc_selections, &man_cache.borrow(), &hub);
                                 scroller.set_visible(false);

@@ -392,3 +392,32 @@ same convention as before.
      manual reasoning alone. The duplicated "re-read the entry and re-render" closure this and the
      bare-program fetch both needed was factored into a `rerender_doc_hub` helper and reused by
      `Alt-h`/`Alt-m` too, rather than copying it a fourth time.
+
+- **2026-08-10 (same branch)** — Debug logging added on request (`eprintln!` behind no logic
+  changes) for the man fetch lifecycle, `completed_subcommand_tokens`' parsing decision, and the
+  width/startup-sizing calculations, ahead of chasing the next report — see the function-level
+  comments for exactly what each line prints.
+
+  **Third real-build report** — with the crash and auto-trigger both confirmed fixed, a new bug:
+  after typing `git commit` (so `git-commit` gets fetched), the doc hub kept showing `git`'s own
+  page instead of switching to `git-commit` once it landed. Root cause was in the doc *selection*
+  cache, not the fetch or the merge logic: `render_doc_hub` treats a stored `DocSelection` as
+  still valid whenever `sel.args == args` — a "keep it, the user hasn't moved on" check meant to
+  preserve a manual cycle pick across incidental re-renders like a cursor move. But the background
+  fetch's completion handler (`rerender_doc_hub`, called from `update_view`'s `on_fetched`) fires
+  with `args` unchanged from the *synchronous* render that ran moments earlier, before
+  `git-commit` existed in the doc list — so the stale index (pointing at `git`'s own page, the
+  only candidate at that earlier moment) passed the `sel.args == args` check and was kept exactly
+  as designed, even though the doc list underneath it had since gained a strictly better match.
+  The staleness check had no way to know the *available docs*, not just the *args*, had changed.
+  `Alt-h` already avoided this by explicitly clearing the selection before its own re-render
+  ("force a fresh auto-selection" — see its own comment), but that pattern wasn't applied to
+  `rerender_doc_hub`'s other callers, which is what update_view's fetch-completion path used.
+  Fixed by moving the clear into `rerender_doc_hub` itself — every one of its callers (both
+  fetch-completion paths, `Alt-h`, `Alt-m`) represents new information becoming available or an
+  explicit re-evaluate request, never an incidental re-render, so unconditionally forcing a fresh
+  `default_doc_index` there is correct for all of them; the redundant manual
+  `doc_selections.remove(...)` calls at the `Alt-h`/`Alt-m` call sites were deleted now that
+  `rerender_doc_hub` does it for them. Documented the "re-run on doc-list change, not just
+  args-change" refinement in docs/SCOPE.md §5.5, since the original rule only accounted for args
+  changing. Width is still open — explicitly deferred by the user to address separately.

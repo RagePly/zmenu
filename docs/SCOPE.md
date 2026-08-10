@@ -172,7 +172,11 @@ and compare each one's key against the tokens currently typed after the program 
 - Only show the "no documentation captured yet" placeholder (already implemented) when the
   program has *zero* saved docs at all.
 - Re-run this selection (candidates → longest-prefix, discarding any manual cycle override) every
-  time the typed args change — same principle as S1's selection resetting on every keystroke.
+  time the typed args change — same principle as S1's selection resetting on every keystroke. This
+  also has to re-run whenever the set of available docs for the program changes with the args
+  unchanged — most notably a man page landing asynchronously after a background fetch (§5.6) — not
+  just when args change: a cached selection computed before a more specific doc existed must not
+  keep outranking it once it does.
 
 **Title / header.** The doc hub gets a one-line header above the existing scrollable content,
 separated by a horizontal rule, same font size as the body (not a bigger "heading" style):
