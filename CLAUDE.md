@@ -11,50 +11,78 @@ not just when features are added.
 
 ## Style guide
 
-[docs/STYLE.md](docs/STYLE.md) is a running log of UI/style feedback — not
-yet a formalized guide. Whenever the user gives style feedback (colors,
-spacing, typography, etc.), append it to that document's Log section and
-update "Current rules" to match, rather than only applying it in code.
+[docs/STYLE.md](docs/STYLE.md) holds the *current* UI/style rules
+(palette, spacing, typography, etc.) — not yet a formalized guide, but a
+description of present state, not a history. Whenever the user gives
+style feedback, update "Current rules" in place to match, rather than
+only applying it in code. Do **not** append the feedback as a log entry
+in STYLE.md itself — record the dated *why* of the change in
+[docs/LOGS.md](docs/LOGS.md) instead (see Logs below). STYLE.md describes
+what's true now; LOGS.md is where the history of how it got there lives.
+
+## Logs
+
+[docs/LOGS.md](docs/LOGS.md) is a running, dated log of implementation
+decisions, bugs chased, and feedback applied — used *alongside* `git log`
+(not instead of it) to recover the reasoning behind a change when a
+commit message alone doesn't carry it. Append new entries at the bottom
+when a piece of work involves non-obvious reasoning worth preserving.
+Never let log entries accumulate back into SCOPE.md or STYLE.md — those
+two describe current state only.
 
 ## Milestones
 
 Planning proceeds by milestone, not an open-ended feature list — see
-docs/SCOPE.md §7 for the full breakdown and rationale. Short version:
-**0.1.0** the whole S2 doc hub (Alt-h capture, multi-doc keying/cycling,
-hub scrolling — done, see Status below), **0.2.0** manpage support,
-**0.3.0** autocompletion, **1.0.0** catch-all for everything else,
-lower-priority. Each milestone is a release boundary — working code merged
-to `main`, not a snapshot of work in progress. Check docs/SCOPE.md §7
-before picking up new work, to place it under the right milestone (or
-confirm with the user if it doesn't obviously belong to one).
+docs/SCOPE.md §7 for the full breakdown and rationale, and
+[docs/TODO.md](docs/TODO.md) for the concrete task checklist per
+milestone. Short version: **0.1.0** the whole S2 doc hub (help capture
+via Alt-h, multi-doc keying/cycling, hub scrolling — done, see Status
+below), **0.2.0** manpage support, **0.3.0** autocompletion, **1.0.0**
+catch-all for everything else, lower-priority. Each milestone is a
+release boundary — working code merged to `main`, not a snapshot of work
+in progress. Check docs/SCOPE.md §7 and docs/TODO.md before picking up
+new work, to place it under the right milestone (or confirm with the
+user if it doesn't obviously belong to one).
+
+## Feedback
+
+[docs/FEEDBACK.md](docs/FEEDBACK.md) collects retrospective review
+feedback on a shipped milestone — currently scoped to 0.1.0. It's read
+input for later milestone work (e.g. the docstring/README refactor
+scheduled under 0.2.0 in docs/TODO.md originates there), not a live spec
+— treat docs/SCOPE.md and docs/STYLE.md as authoritative for current
+behavior, and docs/FEEDBACK.md as the record of what prompted a change.
 
 ## Status
 
 S1 (app-search stage) is implemented in Rust with GTK4 + gtk4-layer-shell —
 see `src/main.rs`.
 
-0.1.0's feature work is done and merged to `main`: cursor-driven
-Search/Args stage switch, Alt-h capture-to-doc-hub (shrink-to-fit, capped
-at the same height as the search list), multi-doc-per-program support per
-docs/SCOPE.md §5.5 (docs keyed on `[program, ...args]`, content-addressed
-storage in `docs/<md5>.txt` + a JSON index — see `src/doc_hub.rs`,
-longest-prefix-match default selection with a red title when the shown doc
-doesn't match what's typed, and Ctrl-Shift-Left/Right cycling),
-Ctrl-jk/Ctrl-du doc hub scrolling, click/Tab committing a result to the
-prompt, and the `--clean-cache` CLI flag (`src/cli.rs`, via `clap`).
-Currently going through docs/RELEASE_CHECKLIST.md on branch
-`release-0.1.0` before the milestone is considered fully closed. Still
-outstanding for later milestones: 0.2.0 (man-page lookup as the hub's
-first doc), 0.3.0 (the argument-completion list — explicitly deferred,
-not forgotten).
+0.1.0's feature work is done, merged to `main`, and released as `v0.1.0`
+(tag on `main`; the `release-0.1.0` branch's run through
+docs/RELEASE_CHECKLIST.md is complete): cursor-driven Search/Args stage
+switch, help capture into the doc hub bound to Alt-h (shrink-to-fit,
+capped at the same height as the search list), multi-doc-per-program
+support per docs/SCOPE.md §5.5 (docs keyed on `[program, ...args]`,
+content-addressed storage in `docs/<md5>.txt` + a JSON index — see
+`src/doc_hub.rs`, longest-prefix-match default selection with a red title
+when the shown doc doesn't match what's typed, and Ctrl-Shift-Left/Right
+cycling), Ctrl-jk/Ctrl-du doc hub scrolling, click/Tab committing a
+result to the prompt, and the `--clean-cache` CLI flag (`src/cli.rs`, via
+`clap`). A retrospective review of this milestone's docs/code is in
+docs/FEEDBACK.md; its docstring/README follow-up is scheduled under 0.2.0
+in docs/TODO.md. Still outstanding for later milestones: 0.2.0 (man-page
+lookup as the hub's first doc, plus that docstring/README refactor),
+0.3.0 (the argument-completion list — explicitly deferred, not
+forgotten).
 
 A first attempt at the doc hub was built directly on `main`, ran into an
 unproductive multi-round bughunt over its height not being capped, and was
 reverted wholesale rather than hand-unwound — that's why `main` became a
 real git baseline in the first place. The eventual root cause (not a GTK
 bug as first suspected, but `vscrollbar_policy(Never)` silently disabling
-`min/max-content-height`) is documented in docs/STYLE.md's log in detail;
-read it before touching `doc_scroller`'s configuration again.
+`min/max-content-height`) is documented in docs/LOGS.md in detail; read
+it before touching `doc_scroller`'s configuration again.
 
 ## Version control
 
