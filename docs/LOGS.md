@@ -361,3 +361,34 @@ same convention as before.
      never panicked — which is why it looked like "adaptive-manpage works, but only without
      subcommands." Fixed by binding the lookup to a `let cached = ...` before the `match`, so the
      `Ref` drops at the end of that statement instead of being extended.
+
+  **Second real-build pass, same day** — the crash (#4) is confirmed gone, and #3 with it, but two
+  issues remain:
+  1. Man pages *still* wrapped ~10 characters too wide even with the Pango-layout-based column
+     measurement from the first pass. Root cause was the *other* input to that calculation, not
+     the per-character measurement: `doc_hub_columns` was dividing by `WINDOW_WIDTH_PX` (a static
+     640px constant) instead of the doc view's actual allocated width, and whatever the real gap
+     is between those two numbers (scrollbar reservation, theme padding on the
+     `textview`/`scrolledwindow` CSS nodes — not confirmed which, since this can't be inspected
+     without a running display) was silently eaten. Switched to `Widget::width()` (the real
+     allocated value) as the base, falling back to the constant only pre-allocation, and bumped
+     the trailing safety-margin from 1 to 3 columns (`SAFETY_MARGIN_COLUMNS`) as an
+     empirically-motivated cushion for whatever's still unaccounted. Flagged in the function's own
+     doc comment as the thing to re-tune first if a report says it's still too wide, rather than
+     re-deriving the pixel math from scratch again.
+  2. Adaptive-manpage never triggered automatically — only `Alt-m` worked, even though §5.6 always
+     intended "use it once those subcommands are typed" to include getting there without a
+     keypress at all, the same way the plain per-program page already auto-fetches on S2 entry.
+     `update_view` only ever fetched the bare-program key (`[]`); nothing fetched a
+     subcommand-keyed page unless `Alt-m` asked for one explicitly. Fixed by triggering the same
+     `fetch_man_page_async` call from `update_view` for `completed_subcommand_tokens(text,
+     cursor)` — a new helper that mirrors `stage_for`'s cursor-position reasoning (would a
+     character typed right now still extend this token?) applied to the trailing args token
+     instead of the program-name boundary, so it fires once a subcommand word is closed off by
+     whitespace rather than once per keystroke of one still being written. Specified precisely via
+     the user's own test cases (`git commit` mid-word vs. `git commit ` post-space) and locked in
+     as unit tests on `completed_subcommand_tokens` directly, since this is pure string/cursor
+     logic with no GTK dependency and was worth pinning down exactly rather than re-trusting
+     manual reasoning alone. The duplicated "re-read the entry and re-render" closure this and the
+     bare-program fetch both needed was factored into a `rerender_doc_hub` helper and reused by
+     `Alt-h`/`Alt-m` too, rather than copying it a fourth time.

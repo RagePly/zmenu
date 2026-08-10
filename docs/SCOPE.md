@@ -113,7 +113,7 @@ the same program.
 | Ctrl-j / Ctrl-k | S2 | Scroll documentation hub down/up one line. |
 | Ctrl-d / Ctrl-u | S2 | Scroll documentation hub down/up one page. |
 | Alt-h | S2 | Run `<command> --help` (or as typed), capture stdout, save it, render it in the doc hub. |
-| Alt-m | S2 | Adaptive-manpage: look up the man page named after the currently-typed subcommand path (e.g. `git commit` → `git-commit`), see §5.6. |
+| Alt-m | S2 | Adaptive-manpage: force the lookup for whatever subcommand path is typed right now (also triggers automatically once a subcommand word is finished), see §5.6. |
 | CTRL-SHIFT-left/CTRL-SHIFT-right | S2 | Cycle which saved doc (man page vs. saved `--help` output, etc.) is shown in the hub. |
 | up/down or CTRL-n/CTRL-p | S1/S2 | Move selection within the result list / completion list. |
 | Tab/Shift-Tab | S1 | Commit the selected result into the prompt with a trailing space (drops straight into S2) — same as clicking it, not a selection move. |
@@ -213,26 +213,40 @@ only — see §5.4 for why this doesn't join the on-disk store captured docs use
 **Rendering.** Plain text, not the formatted/paginated output a terminal would show: `man <name>`
 is run with `MANPAGER=cat` (skip an interactive pager — stdout isn't a tty anyway) and `MANWIDTH`
 set to the doc hub's actual current column count, so wrapping matches what the panel can really
-display instead of an arbitrary guess. Column count is derived from the doc hub's monospace font's
-real rendered character-advance width (via Pango font metrics on the doc view) divided into its
-text area's pixel width — not a hardcoded number — so it stays correct if the font or window width
-ever changes. groff's backspace-based bold/underline overstrike sequences (emitted even for
-non-tty output) are stripped to plain characters before display, the same transformation `col -bx`
-does.
+display instead of an arbitrary guess. Column count is derived from the doc hub's *actual allocated
+width* (not the window-width constant — a static assumption kept overshooting once chrome like
+scrollbar reservation and theme padding are in the mix) divided by the monospace font's real
+per-glyph advance width, measured by laying out a run of digits through Pango rather than trusting
+`PangoFontMetrics`' explicitly-documented-as-approximate character width; a small empirically-tuned
+column margin is trimmed on top for whatever's still unaccounted for. groff's backspace-based
+bold/underline overstrike sequences (emitted even for non-tty output) are stripped to plain
+characters before display, the same transformation `col -bx` does.
 
-**Adaptive-manpage (`Alt-m`).** Many programs split their man page by subcommand rather than
-having one page cover everything (`git-commit(1)`, `docker-container-ls(1)`, etc.). `Alt-m` takes
-the currently-typed args' leading tokens that don't look like flags (stops at the first token
-starting with `-` — that's the subcommand path, e.g. `git commit -m` → `[commit]`), joins them to
-the program name with `-` (→ `git-commit`), and looks that up as its own man page keyed on exactly
-those leading tokens. Once resolved, it's just another entry in the program's doc list — the
-existing longest-prefix selection already prefers it over a less-specific match for as long as the
-typed args still start with that subcommand path, and treats it as any other doc (including
-red-titling it stale) once they don't; no separate "manually pinned" state is needed. On a lookup
-miss (no such page), the doc hub briefly shows a message saying so, then falls back to whatever
-the normal selection would already be showing (a matching captured doc, a less-specific man page,
-or the empty-state placeholder) — `Alt-m` never leaves the hub worse off than before it was
-pressed.
+**Adaptive-manpage.** Many programs split their man page by subcommand rather than having one page
+cover everything (`git-commit(1)`, `docker-container-ls(1)`, etc.). The lookup takes the
+currently-typed args' leading tokens that don't look like flags (stops at the first token starting
+with `-` — that's the subcommand path, e.g. `git commit -m` → `[commit]`), joins them to the
+program name with `-` (→ `git-commit`), and looks that up as its own man page keyed on exactly
+those leading tokens. It triggers two ways:
+- **Automatically**, the moment a subcommand word is finished — i.e. word-delimited by whitespace,
+  not still being typed at the cursor. Typing `git commit` doesn't trigger it (the cursor is still
+  positioned to extend `commit`); typing the space after it does. This mirrors `stage_for`'s S1/S2
+  cursor-position reasoning applied to the trailing args token instead of the program-name
+  boundary, specifically so it fires once per completed subcommand rather than once per keystroke
+  of one still being written (`comm`, `commi`, `commit` would otherwise each trigger a `man` run).
+- **Manually via `Alt-m`**, for whatever subcommand path is typed *right now* regardless of cursor
+  position — same as `Alt-h`'s cursor independence — useful to force the lookup without needing to
+  retype a trailing space.
+
+Either way, once resolved it's just another entry in the program's doc list — the existing
+longest-prefix selection already prefers it over a less-specific match for as long as the typed
+args still start with that subcommand path, and treats it as any other doc (including red-titling
+it stale) once they don't; no separate "manually pinned" state is needed. On a lookup miss (no such
+page), `Alt-m` briefly shows a message saying so before falling back to whatever the normal
+selection would already be showing (a matching captured doc, a less-specific man page, or the
+empty-state placeholder) — pressing it never leaves the hub worse off than before. The automatic
+trigger doesn't show a miss message (it's not an explicit request the way `Alt-m` is) — a failed
+background lookup is simply cached as `NotFound` and contributes nothing to the doc list.
 
 ## 6. Open Questions
 

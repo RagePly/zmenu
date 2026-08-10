@@ -283,19 +283,30 @@ fn man_page_name(program: &str, key: &[String]) -> String {
 /// already has the CSS `monospace` family applied) and dividing the
 /// resulting pixel width by the run length, rather than
 /// `PangoFontMetrics::approximate_char_width` — Pango documents that value
-/// as explicitly inexact, and in practice it came out a few pixels
-/// narrower than the font's real advance width, so `man` wrapped at more
-/// columns than the panel could actually show and GTK's own word-wrap
-/// kicked in on top of it. The extra 1-column margin subtracted at the end
-/// absorbs any remaining rounding, favoring wrapping slightly early over
-/// overflowing again (docs/SCOPE.md §5.6).
+/// as explicitly inexact. The available width itself comes from the doc
+/// view's real allocated width (`Widget::width`), not the `WINDOW_WIDTH_PX`
+/// constant — a static assumption kept overshooting in practice (still ~10
+/// characters too wide even after switching to the more precise per-glyph
+/// measurement above), most likely from chrome this calculation has no
+/// direct visibility into (scrollbar reservation, theme padding on the
+/// `textview`/`scrolledwindow` CSS nodes). Falls back to the constant only
+/// before the widget has ever been allocated. `SAFETY_MARGIN_COLUMNS`
+/// trims a further empirically-chosen cushion so any *remaining*
+/// unaccounted-for overhead wraps a little early rather than overflowing
+/// again — favor re-tuning this constant over re-deriving the pixel math
+/// if reports still say it's too wide (docs/SCOPE.md §5.6).
 fn doc_hub_columns(doc_view: &gtk::TextView) -> u16 {
     const SAMPLE_LEN: i32 = 40;
+    const SAFETY_MARGIN_COLUMNS: u16 = 3;
+
     let layout = doc_view.create_pango_layout(Some(&"0".repeat(SAMPLE_LEN as usize)));
     let (sample_width_px, _) = layout.pixel_size();
     let char_width_px = (sample_width_px / SAMPLE_LEN).max(1);
-    let usable_px = (WINDOW_WIDTH_PX - 2 * DOC_TEXT_MARGIN_PX).max(char_width_px);
-    ((usable_px / char_width_px) as u16).saturating_sub(1)
+
+    let allocated_px = doc_view.width();
+    let base_px = if allocated_px > 0 { allocated_px } else { WINDOW_WIDTH_PX };
+    let usable_px = (base_px - 2 * DOC_TEXT_MARGIN_PX).max(char_width_px);
+    ((usable_px / char_width_px) as u16).saturating_sub(SAFETY_MARGIN_COLUMNS)
 }
 
 /// Kicks off a background `man` lookup for `(program, key)` unless one is
@@ -533,13 +544,49 @@ fn subcommand_tokens(args: &[String]) -> &[String] {
     &args[..end]
 }
 
+/// The subcommand path (`subcommand_tokens`) that's actually finished being
+/// typed — i.e. excluding a trailing token the cursor is still positioned
+/// to extend. Mirrors `stage_for`'s "would a character typed right now
+/// extend this" cursor reasoning, generalized from the S1/S2 program-name
+/// boundary to the last args token, so the adaptive-manpage auto-fetch
+/// below (docs/SCOPE.md §5.6) triggers once a subcommand word is
+/// word-delimited (space typed after it) rather than once per keystroke
+/// while it's still being written — fetching `man` on every partial word
+/// (`comm`, `commi`, `commit`) would be both wasteful and wrong.
+fn completed_subcommand_tokens(text: &str, cursor: i32) -> Vec<String> {
+    let cursor_byte_idx = text
+        .char_indices()
+        .nth(cursor.max(0) as usize)
+        .map_or(text.len(), |(i, _)| i);
+    let before_cursor = &text[..cursor_byte_idx];
+    let Some(space_idx) = before_cursor.find(' ') else {
+        return Vec::new();
+    };
+    let args_before_cursor = &before_cursor[space_idx + 1..];
+    let mut tokens: Vec<String> = args_before_cursor.split_whitespace().map(str::to_string).collect();
+    if !tokens.is_empty() && !args_before_cursor.ends_with(char::is_whitespace) {
+        tokens.pop();
+    }
+    subcommand_tokens(&tokens).to_vec()
+}
+
+/// Re-renders the doc hub for whatever's actually in `entry` right now,
+/// rather than trusting values captured when a background fetch was kicked
+/// off — the prompt may have moved on by the time the fetch lands.
+fn rerender_doc_hub(entry: &gtk::Entry, doc_selections: &RefCell<DocSelections>, man_cache: &ManPageCache, hub: &DocHub) {
+    let text = entry.text();
+    render_doc_hub(program_name(&text), &args_tail(&text), doc_selections, man_cache, hub);
+}
+
 /// Refreshes whichever of the search list / doc hub the current stage calls
-/// for, and hides the other one. Entering Args stage (S2) also triggers the
-/// program's default man page fetch if it hasn't run yet — lazily, only for
-/// the program actually in the prompt, never pre-fetched for every `PATH`
-/// binary (docs/SCOPE.md §5.6). The fetch is a no-op if already
-/// loading/resolved, so this being called on every keystroke in Args stage
-/// doesn't spawn a fetch per keystroke.
+/// for, and hides the other one. Entering Args stage (S2) also triggers two
+/// background man page fetches if they haven't run yet (docs/SCOPE.md
+/// §5.6): the program's own default page, and — once at least one
+/// subcommand word has been word-delimited — the adaptive-manpage page for
+/// the subcommand path typed so far, the same lookup `Alt-m` triggers
+/// manually. Both fetches are lazy (never pre-fetched for every `PATH`
+/// binary) and no-ops once already loading/resolved, so this running on
+/// every keystroke in Args stage doesn't spawn a fetch per keystroke.
 #[allow(clippy::too_many_arguments)]
 fn update_view(
     entry: &gtk::Entry,
@@ -561,22 +608,21 @@ fn update_view(
             scroller.set_visible(false);
             let program = program_name(&text);
             let columns = doc_hub_columns(&hub.view);
-            fetch_man_page_async(program, &[], columns, man_cache, {
+
+            let on_fetched = {
                 let entry = entry.clone();
                 let doc_selections = doc_selections.clone();
                 let man_cache = man_cache.clone();
                 let hub = hub.clone();
-                move || {
-                    let text = entry.text();
-                    render_doc_hub(
-                        program_name(&text),
-                        &args_tail(&text),
-                        &doc_selections,
-                        &man_cache.borrow(),
-                        &hub,
-                    );
-                }
-            });
+                move || rerender_doc_hub(&entry, &doc_selections, &man_cache.borrow(), &hub)
+            };
+            fetch_man_page_async(program, &[], columns, man_cache, on_fetched.clone());
+
+            let completed_key = completed_subcommand_tokens(&text, entry.position());
+            if !completed_key.is_empty() {
+                fetch_man_page_async(program, &completed_key, columns, man_cache, on_fetched);
+            }
+
             render_doc_hub(program, &args_tail(&text), doc_selections, &man_cache.borrow(), hub);
             hub.panel.set_visible(true);
         }
@@ -826,12 +872,11 @@ fn build_ui(app: &Application) {
                 gdk::Key::h if alt => {
                     let text = entry.text();
                     if doc_hub::capture_help(&text).is_some() {
-                        let program = program_name(&text);
                         // Force a fresh auto-selection (the new/updated
                         // capture should generally become the shown doc)
                         // rather than keeping whatever was selected before.
-                        doc_selections.borrow_mut().remove(program);
-                        render_doc_hub(program, &args_tail(&text), &doc_selections, &man_cache.borrow(), &hub);
+                        doc_selections.borrow_mut().remove(program_name(&text));
+                        rerender_doc_hub(&entry, &doc_selections, &man_cache.borrow(), &hub);
                         scroller.set_visible(false);
                         hub.panel.set_visible(true);
                     }
@@ -869,14 +914,7 @@ fn build_ui(app: &Application) {
                             );
                             doc_selections.borrow_mut().remove(&program);
                             if found {
-                                let text = entry.text();
-                                render_doc_hub(
-                                    program_name(&text),
-                                    &args_tail(&text),
-                                    &doc_selections,
-                                    &man_cache.borrow(),
-                                    &hub,
-                                );
+                                rerender_doc_hub(&entry, &doc_selections, &man_cache.borrow(), &hub);
                                 scroller.set_visible(false);
                                 hub.panel.set_visible(true);
                                 return;
@@ -905,14 +943,7 @@ fn build_ui(app: &Application) {
                             let man_cache = man_cache.clone();
                             let hub = hub.clone();
                             glib::source::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
-                                let text = entry.text();
-                                render_doc_hub(
-                                    program_name(&text),
-                                    &args_tail(&text),
-                                    &doc_selections,
-                                    &man_cache.borrow(),
-                                    &hub,
-                                );
+                                rerender_doc_hub(&entry, &doc_selections, &man_cache.borrow(), &hub);
                             });
                         }
                     };
@@ -1256,5 +1287,56 @@ fn launch(command_line: &str) {
     };
     if let Err(err) = std::process::Command::new(program).args(parts).spawn() {
         eprintln!("zmenu: failed to launch `{command_line}`: {err}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::completed_subcommand_tokens;
+
+    fn v(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn no_args_yet_is_empty() {
+        assert_eq!(completed_subcommand_tokens("git", 3), v(&[]));
+    }
+
+    #[test]
+    fn program_name_with_no_space_is_empty() {
+        assert_eq!(completed_subcommand_tokens("git", 0), v(&[]));
+    }
+
+    #[test]
+    fn just_the_separating_space_is_empty() {
+        assert_eq!(completed_subcommand_tokens("git ", 4), v(&[]));
+    }
+
+    #[test]
+    fn subcommand_still_being_typed_is_not_completed() {
+        // "git commit", cursor at the end — "commit" has no trailing
+        // delimiter yet, so it isn't done being typed.
+        assert_eq!(completed_subcommand_tokens("git commit", 10), v(&[]));
+    }
+
+    #[test]
+    fn subcommand_word_delimited_by_a_space_is_completed() {
+        // "git commit ", cursor at the end — the space closes "commit" off.
+        assert_eq!(completed_subcommand_tokens("git commit ", 11), v(&["commit"]));
+    }
+
+    #[test]
+    fn second_subcommand_still_typing_keeps_first_only() {
+        // "git commit -m", cursor at the end: "commit" is closed off by its
+        // trailing space, "-m" is a flag so subcommand_tokens stops there.
+        assert_eq!(completed_subcommand_tokens("git commit -m", 13), v(&["commit"]));
+    }
+
+    #[test]
+    fn cursor_moved_back_into_program_name_is_empty() {
+        // Cursor placed back inside "git" (before the space) — no args are
+        // "before the cursor" from the S1/S2 boundary's perspective.
+        assert_eq!(completed_subcommand_tokens("git commit ", 1), v(&[]));
     }
 }
