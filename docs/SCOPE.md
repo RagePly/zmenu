@@ -29,8 +29,8 @@ not a snapshot of in-progress work.
 - Application fuzzy-finding [done] — S1, on `main`.
 - Bash autocompletion [planned, 0.3.0] — arg-completion list, see §6 and §7.
 - Manpage rendering [planned, 0.2.0] — doc hub's man-page-first doc; not started, see §5.5 and §7.
-- Custom output saving [done, 0.1.0] — Alt-h capture, content-addressed storage + JSON index
-  (`src/doc_hub.rs`), multi-doc keying/cycling (§5.5), on branch `s2`, not yet merged to `main`.
+- Custom output saving [done, 0.1.0] — help capture (bound to `Alt-h`), content-addressed storage
+  + JSON index (`src/doc_hub.rs`), multi-doc keying/cycling (§5.5); released as part of `v0.1.0`.
 - Doc hub keyboard scrolling (Ctrl-jk/Ctrl-du) [done, 0.1.0] — see §5.3 and §7.
 
 ## 4. Platform & Tech Constraints
@@ -120,7 +120,7 @@ If any keybindings is missing, think about what emacs would do.
 
 ### 5.4 Data & Storage
 
-- `Alt-h` captured output is persisted to disk so it can be reused as a documentation source. Suggest an
+- Captured help output (bound to `Alt-h`) is persisted to disk so it can be reused as a documentation source. Suggest an
   XDG-compliant path — `$XDG_DATA_HOME/zmenu` (typically `~/.local/share/zmenu`) — rather than the literal
   `~/.local/zmenu` mentioned earlier, to follow the same convention other CLI/GUI tools use for user data.
 - Multiple cache entries per program, keyed on the *args prefix* used to capture them, stored
@@ -134,7 +134,7 @@ Different subcommands of the same program have different `--help` output (`pacma
 `pacman -Q --help`), so a single per-program doc isn't enough — the doc hub needs to hold several
 docs per program, pick a sensible one by default as you type, and let you cycle through the rest.
 
-**Key derivation.** When `Alt-h` captures a command line, split it on whitespace into tokens
+**Key derivation.** When help capture (bound to `Alt-h`) runs against a command line, split it on whitespace into tokens
 `[program, arg1, arg2, ..., argN]` (`N >= 0`):
 - If there are 2+ tokens, the **key** is every token except the last (`[program, arg1, ..., argN-1]`);
   the dropped last token is assumed to be the help invocation itself (`--help`, `-h`, `help`, ...) and
@@ -191,7 +191,7 @@ until the typed args change again, at which point automatic selection takes back
 ## 6. Open Questions
 
 - How does the user get back from S2 to S1 (edit the app name after already having typed a space)? Backspace
-  past the space, or a dedicated key? Answer (refined 2026-08-09, see docs/STYLE.md): S1 (the fzf
+  past the space, or a dedicated key? Answer (refined 2026-08-09, see docs/LOGS.md): S1 (the fzf
   list) is shown exactly when a character typed right now would become part of the search query —
   i.e. the cursor is inside the program-name token, at or before the separating space, not past it.
   Typing the space itself immediately flips to S2.
@@ -218,15 +218,18 @@ not a work-in-progress snapshot — see CLAUDE.md's Version Control section for 
 the git workflow already in use (feature branch → user confirms it works → merged to `main`).
 Merging a milestone's last piece into `main` is what closes it out.
 
-- **0.1.0 — Doc hub, complete.** *(done, on branch `s2`, not yet merged to `main`)* Everything
-  built on `s2` counts toward this milestone, not just its last piece: Alt-h capture,
+- **0.1.0 — Doc hub, complete.** *(done, released as `v0.1.0`)* Everything built for S2 counted
+  toward this milestone, not just its last piece: help capture bound to `Alt-h`,
   content-addressed storage (§5.4), multi-doc keying/default-selection/cycling (§5.5),
   `Ctrl-j`/`Ctrl-k` (line) + `Ctrl-d`/`Ctrl-u` (page) doc hub scrolling (§5.3), click/Tab
   committing a result to the prompt, and the `--clean-cache` CLI flag (§8) that manages this
-  milestone's own cache. Closes out once `s2` is merged to `main`.
+  milestone's own cache. A post-release review of this milestone lives in docs/FEEDBACK.md; the
+  concrete follow-up tasks it produced are tracked in docs/TODO.md.
 - **0.2.0 — Manpage support.** The doc hub's man-page lookup and rendering, sorting first in a
   program's doc cycle, ahead of its args-keyed `--help` captures (§5.5's "man page, once
-  implemented, sorts first" rule, previously unimplemented).
+  implemented, sorts first" rule, previously unimplemented). Also carries a docs/FEEDBACK.md
+  follow-up: refactoring the project's docstrings and README.md — see docs/TODO.md for the
+  breakdown.
 - **0.3.0 — Autocompletion.** The argument-completion panel below the prompt (§5.2's third S2
   panel, `docs/SCOPE.md`'s original layout), including resolving the bash-completion-reuse open
   question in §6 as part of the work, not before it.
