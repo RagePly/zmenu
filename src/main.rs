@@ -1,6 +1,7 @@
 mod apps;
 mod cli;
 mod doc_hub;
+mod man_page;
 
 use clap::Parser;
 use fuzzy_matcher::skim::SkimMatcherV2;
@@ -39,6 +40,11 @@ const SCROLL_MARGIN: i32 = 2;
 /// enough to safely use `PolicyType::Never` for the scrollbar — see
 /// `refilter`'s scrollbar-policy comment for why that matters.
 const ROW_HEIGHT_ESTIMATE_PX: i32 = 30;
+/// Left/right margin (px) on the doc hub's text view — used both to build
+/// the widget itself and, doubled, to derive the actual usable text width
+/// for `doc_hub_columns`'s man-page-wrapping column count (docs/SCOPE.md
+/// §5.6), so the two stay in sync instead of matching by coincidence.
+const DOC_TEXT_MARGIN_PX: i32 = 8;
 /// Color used to highlight fuzzy-matched characters: bold light blue, legible
 /// against the dark gruvbox-style background below.
 const MATCH_COLOR: &str = "#87cefa";
@@ -226,14 +232,183 @@ struct DocSelection {
 
 type DocSelections = HashMap<String, DocSelection>;
 
+/// Widgets that make up the doc hub panel, bundled together since most doc
+/// hub functions need every one of them and the individual-parameter list
+/// was already at the clippy-flagged too-many-arguments point before man
+/// pages added a background cache and column-width lookup on top. GTK
+/// widgets are cheap reference-counted handles, so cloning the whole bundle
+/// per closure costs no more than cloning one of them did.
+#[derive(Clone)]
+struct DocHub {
+    title: gtk::Label,
+    separator: gtk::Separator,
+    buffer: gtk::TextBuffer,
+    scroller: gtk::ScrolledWindow,
+    view: gtk::TextView,
+    panel: gtk::Box,
+}
+
+/// A man page fetch's outcome, keyed per `(program, key)` in `ManPageCache`
+/// below — `Loading` while the background thread is still working so a
+/// second trigger (re-entering S2, or Alt-m pressed twice) doesn't start a
+/// duplicate fetch (docs/SCOPE.md §5.6).
+#[derive(Clone)]
+enum ManPageState {
+    Loading,
+    Found(String),
+    NotFound,
+}
+
+/// `program -> (args-prefix key -> fetch state)`, mirroring captured docs'
+/// `(program, key)` keying (docs/SCOPE.md §5.5) so a man page slots into
+/// the same selection/cycling logic. In-memory only for the running
+/// session — see docs/SCOPE.md §5.4 for why this doesn't join the on-disk
+/// captured-doc store.
+type ManPageCache = HashMap<String, HashMap<Vec<String>, ManPageState>>;
+
+/// The man page name a `(program, key)` pair resolves to, e.g.
+/// (`"git"`, `["commit"]`) -> `"git-commit"` — matches how subcommand man
+/// pages are conventionally named (docs/SCOPE.md §5.6). An empty key is
+/// just the program's own top-level page.
+fn man_page_name(program: &str, key: &[String]) -> String {
+    if key.is_empty() {
+        program.to_string()
+    } else {
+        format!("{program}-{}", key.join("-"))
+    }
+}
+
+/// Character columns the doc hub's text area can currently fit, derived
+/// from the monospace font's actual rendered advance width (via Pango
+/// metrics on the doc view, which already has the CSS `monospace` family
+/// applied) rather than a guessed constant — used to wrap fetched man
+/// pages (`MANWIDTH`) to the width the panel actually renders at
+/// (docs/SCOPE.md §5.6).
+fn doc_hub_columns(doc_view: &gtk::TextView) -> u16 {
+    let metrics = doc_view.pango_context().metrics(None, None);
+    let char_width_px = (metrics.approximate_char_width() / gtk::pango::SCALE).max(1);
+    let usable_px = (WINDOW_WIDTH_PX - 2 * DOC_TEXT_MARGIN_PX).max(char_width_px);
+    (usable_px / char_width_px) as u16
+}
+
+/// Kicks off a background `man` lookup for `(program, key)` unless one is
+/// already in flight or resolved, so a redundant trigger (re-entering S2
+/// for the same program, Alt-m pressed twice) is a no-op. Runs the
+/// subprocess on its own OS thread and polls for the result on a short
+/// local timeout instead of blocking the GTK main loop at all (docs/SCOPE.md
+/// §5.6) — `on_done` runs once the result lands in `cache`, whatever it was.
+fn fetch_man_page_async(
+    program: &str,
+    key: &[String],
+    columns: u16,
+    cache: &Rc<RefCell<ManPageCache>>,
+    on_done: impl Fn() + 'static,
+) {
+    if cache.borrow().get(program).and_then(|m| m.get(key)).is_some() {
+        return;
+    }
+    cache
+        .borrow_mut()
+        .entry(program.to_string())
+        .or_default()
+        .insert(key.to_vec(), ManPageState::Loading);
+
+    let name = man_page_name(program, key);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(man_page::render(&name, columns));
+    });
+
+    let cache = cache.clone();
+    let program = program.to_string();
+    let key = key.to_vec();
+    glib::source::timeout_add_local(std::time::Duration::from_millis(20), move || {
+        match rx.try_recv() {
+            Ok(result) => {
+                cache.borrow_mut().entry(program.clone()).or_default().insert(
+                    key.clone(),
+                    result.map(ManPageState::Found).unwrap_or(ManPageState::NotFound),
+                );
+                on_done();
+                glib::ControlFlow::Break
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
+        }
+    });
+}
+
+/// One entry in the doc hub's cycle list — either a fetched man page or a
+/// disk-persisted captured `--help` doc (`doc_hub::DocEntry`). Unified so
+/// selection/cycling/staleness logic (`default_doc_index`,
+/// `render_doc_hub_at`) doesn't need to know which kind it's looking at;
+/// see docs/SCOPE.md §5.6.
+enum DocPanelEntry {
+    Man { key: Vec<String>, title: String, content: String },
+    Captured(doc_hub::DocEntry),
+}
+
+impl DocPanelEntry {
+    fn key(&self) -> &[String] {
+        match self {
+            DocPanelEntry::Man { key, .. } => key,
+            DocPanelEntry::Captured(entry) => &entry.key,
+        }
+    }
+
+    fn title(&self) -> &str {
+        match self {
+            DocPanelEntry::Man { title, .. } => title,
+            DocPanelEntry::Captured(entry) => &entry.command,
+        }
+    }
+
+    fn content(&self) -> String {
+        match self {
+            DocPanelEntry::Man { content, .. } => content.clone(),
+            DocPanelEntry::Captured(entry) => doc_hub::load_doc_content(entry)
+                .unwrap_or_else(|| "zmenu: this doc's saved content is missing on disk.".to_string()),
+        }
+    }
+}
+
+/// All docs available for `program`: resolved man pages first (sorted by
+/// key), then captured `--help` docs alphabetically by key — matching
+/// docs/SCOPE.md §5.5/§5.6's cycle order. A man page still `Loading`, not
+/// found, or never triggered contributes nothing yet; the hub just shows
+/// whatever else is available until a fetch lands and re-renders.
+fn doc_panel_entries(program: &str, man_cache: &ManPageCache) -> Vec<DocPanelEntry> {
+    let mut entries: Vec<DocPanelEntry> = man_cache
+        .get(program)
+        .into_iter()
+        .flat_map(|by_key| by_key.iter())
+        .filter_map(|(key, state)| match state {
+            ManPageState::Found(content) => Some(DocPanelEntry::Man {
+                title: format!("man {}", man_page_name(program, key)),
+                key: key.clone(),
+                content: content.clone(),
+            }),
+            _ => None,
+        })
+        .collect();
+    entries.sort_by(|a, b| a.key().cmp(b.key()));
+
+    entries.extend(
+        doc_hub::docs_for_program(program)
+            .into_iter()
+            .map(DocPanelEntry::Captured),
+    );
+    entries
+}
+
 /// Longest saved key that's a prefix of `args` wins; if none match, fall
 /// back to `previous` (a prior selection for this program, manual or auto)
 /// if it's still in range, else the first doc. `docs` must be non-empty.
-fn default_doc_index(docs: &[doc_hub::DocEntry], args: &[String], previous: Option<usize>) -> usize {
+fn default_doc_index(docs: &[DocPanelEntry], args: &[String], previous: Option<usize>) -> usize {
     docs.iter()
         .enumerate()
-        .filter(|(_, d)| is_prefix(&d.key, args))
-        .max_by_key(|(_, d)| d.key.len())
+        .filter(|(_, d)| is_prefix(d.key(), args))
+        .max_by_key(|(_, d)| d.key().len())
         .map(|(i, _)| i)
         .or_else(|| previous.filter(|&i| i < docs.len()))
         .unwrap_or(0)
@@ -241,23 +416,13 @@ fn default_doc_index(docs: &[doc_hub::DocEntry], args: &[String], previous: Opti
 
 /// Pure rendering: shows `docs[index]` (or the empty-state placeholder if
 /// `docs` is empty) with no selection logic of its own.
-#[allow(clippy::too_many_arguments)]
-fn render_doc_hub_at(
-    docs: &[doc_hub::DocEntry],
-    index: usize,
-    args: &[String],
-    program: &str,
-    doc_title: &gtk::Label,
-    doc_separator: &gtk::Separator,
-    doc_buffer: &gtk::TextBuffer,
-    doc_scroller: &gtk::ScrolledWindow,
-) {
+fn render_doc_hub_at(docs: &[DocPanelEntry], index: usize, args: &[String], program: &str, hub: &DocHub) {
     let Some(selected) = docs.get(index) else {
-        doc_title.set_visible(false);
-        doc_separator.set_visible(false);
+        hub.title.set_visible(false);
+        hub.separator.set_visible(false);
         set_doc_content(
-            doc_buffer,
-            doc_scroller,
+            &hub.buffer,
+            &hub.scroller,
             &format!(
                 "No documentation captured yet for `{program}`.\n\n\
                  Type its help flags (e.g. --help) after the program name, \
@@ -267,18 +432,15 @@ fn render_doc_hub_at(
         return;
     };
 
-    let content = doc_hub::load_doc_content(selected)
-        .unwrap_or_else(|| "zmenu: this doc's saved content is missing on disk.".to_string());
-
-    doc_title.set_text(&selected.command);
-    doc_title.set_visible(true);
-    doc_separator.set_visible(true);
-    if is_prefix(&selected.key, args) {
-        doc_title.remove_css_class("doc-title-stale");
+    hub.title.set_text(selected.title());
+    hub.title.set_visible(true);
+    hub.separator.set_visible(true);
+    if is_prefix(selected.key(), args) {
+        hub.title.remove_css_class("doc-title-stale");
     } else {
-        doc_title.add_css_class("doc-title-stale");
+        hub.title.add_css_class("doc-title-stale");
     }
-    set_doc_content(doc_buffer, doc_scroller, &content);
+    set_doc_content(&hub.buffer, &hub.scroller, &selected.content());
 }
 
 /// Selects (auto-matching unless the args are unchanged from a previous
@@ -291,15 +453,13 @@ fn render_doc_hub(
     program: &str,
     args: &[String],
     selections: &RefCell<DocSelections>,
-    doc_title: &gtk::Label,
-    doc_separator: &gtk::Separator,
-    doc_buffer: &gtk::TextBuffer,
-    doc_scroller: &gtk::ScrolledWindow,
+    man_cache: &ManPageCache,
+    hub: &DocHub,
 ) {
-    let docs = doc_hub::docs_for_program(program);
+    let docs = doc_panel_entries(program, man_cache);
     if docs.is_empty() {
         selections.borrow_mut().remove(program);
-        render_doc_hub_at(&docs, 0, args, program, doc_title, doc_separator, doc_buffer, doc_scroller);
+        render_doc_hub_at(&docs, 0, args, program, hub);
         return;
     }
 
@@ -314,23 +474,20 @@ fn render_doc_hub(
     );
     drop(selections);
 
-    render_doc_hub_at(&docs, index, args, program, doc_title, doc_separator, doc_buffer, doc_scroller);
+    render_doc_hub_at(&docs, index, args, program, hub);
 }
 
 /// Steps the shown doc for `program` by `delta` (wrapping), per
 /// docs/SCOPE.md §5.5's cycling. No-op if the program has no docs.
-#[allow(clippy::too_many_arguments)]
 fn cycle_doc(
     program: &str,
     args: &[String],
     delta: i32,
     selections: &RefCell<DocSelections>,
-    doc_title: &gtk::Label,
-    doc_separator: &gtk::Separator,
-    doc_buffer: &gtk::TextBuffer,
-    doc_scroller: &gtk::ScrolledWindow,
+    man_cache: &ManPageCache,
+    hub: &DocHub,
 ) {
-    let docs = doc_hub::docs_for_program(program);
+    let docs = doc_panel_entries(program, man_cache);
     if docs.is_empty() {
         return;
     }
@@ -347,11 +504,26 @@ fn cycle_doc(
     );
     drop(selections);
 
-    render_doc_hub_at(&docs, index, args, program, doc_title, doc_separator, doc_buffer, doc_scroller);
+    render_doc_hub_at(&docs, index, args, program, hub);
+}
+
+/// The leading args tokens that look like subcommands rather than flags —
+/// stops at the first token starting with `-`, e.g. `["commit", "-m"]` ->
+/// `["commit"]`. Used to build the adaptive-manpage lookup key
+/// (docs/SCOPE.md §5.6): real subcommand-keyed man pages (`git-commit`,
+/// `docker-container-ls`) are named after the subcommand path, not flags.
+fn subcommand_tokens(args: &[String]) -> &[String] {
+    let end = args.iter().take_while(|a| !a.starts_with('-')).count();
+    &args[..end]
 }
 
 /// Refreshes whichever of the search list / doc hub the current stage calls
-/// for, and hides the other one.
+/// for, and hides the other one. Entering Args stage (S2) also triggers the
+/// program's default man page fetch if it hasn't run yet — lazily, only for
+/// the program actually in the prompt, never pre-fetched for every `PATH`
+/// binary (docs/SCOPE.md §5.6). The fetch is a no-op if already
+/// loading/resolved, so this being called on every keystroke in Args stage
+/// doesn't spawn a fetch per keystroke.
 #[allow(clippy::too_many_arguments)]
 fn update_view(
     entry: &gtk::Entry,
@@ -359,31 +531,38 @@ fn update_view(
     list_box: &gtk::ListBox,
     scroller: &gtk::ScrolledWindow,
     shown: &RefCell<Vec<String>>,
-    doc_selections: &RefCell<DocSelections>,
-    doc_title: &gtk::Label,
-    doc_separator: &gtk::Separator,
-    doc_buffer: &gtk::TextBuffer,
-    doc_scroller: &gtk::ScrolledWindow,
-    doc_panel: &gtk::Box,
+    doc_selections: &Rc<RefCell<DocSelections>>,
+    man_cache: &Rc<RefCell<ManPageCache>>,
+    hub: &DocHub,
 ) {
     let text = entry.text();
     match stage_for(&text, entry.position()) {
         Stage::Search => {
-            doc_panel.set_visible(false);
+            hub.panel.set_visible(false);
             refilter(program_name(&text), candidates, list_box, scroller, shown, entry);
         }
         Stage::Args => {
             scroller.set_visible(false);
-            render_doc_hub(
-                program_name(&text),
-                &args_tail(&text),
-                doc_selections,
-                doc_title,
-                doc_separator,
-                doc_buffer,
-                doc_scroller,
-            );
-            doc_panel.set_visible(true);
+            let program = program_name(&text);
+            let columns = doc_hub_columns(&hub.view);
+            fetch_man_page_async(program, &[], columns, man_cache, {
+                let entry = entry.clone();
+                let doc_selections = doc_selections.clone();
+                let man_cache = man_cache.clone();
+                let hub = hub.clone();
+                move || {
+                    let text = entry.text();
+                    render_doc_hub(
+                        program_name(&text),
+                        &args_tail(&text),
+                        &doc_selections,
+                        &man_cache.borrow(),
+                        &hub,
+                    );
+                }
+            });
+            render_doc_hub(program, &args_tail(&text), doc_selections, &man_cache.borrow(), hub);
+            hub.panel.set_visible(true);
         }
     }
 }
@@ -474,8 +653,8 @@ fn build_ui(app: &Application) {
         .wrap_mode(gtk::WrapMode::WordChar)
         .hexpand(true)
         .width_request(WINDOW_WIDTH_PX)
-        .left_margin(8)
-        .right_margin(8)
+        .left_margin(DOC_TEXT_MARGIN_PX)
+        .right_margin(DOC_TEXT_MARGIN_PX)
         .top_margin(4)
         .bottom_margin(4)
         .build();
@@ -519,12 +698,24 @@ fn build_ui(app: &Application) {
     container.append(&entry);
     window.set_child(Some(&container));
 
+    // Bundled once the individual widgets above are built — see `DocHub`.
+    let hub = DocHub {
+        title: doc_title,
+        separator: doc_separator,
+        buffer: doc_buffer,
+        scroller: doc_scroller,
+        view: doc_view,
+        panel: doc_panel,
+    };
+
     // Currently displayed (filtered) results, kept in sync with `list_box`'s
     // rows so keyboard navigation and launch can look up a row's command by
     // index without re-parsing widgets.
     let shown: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     // Which doc is shown per program, and for what args — see `DocSelection`.
     let doc_selections: Rc<RefCell<DocSelections>> = Rc::new(RefCell::new(HashMap::new()));
+    // Fetched man pages, in-memory only for this run — see `ManPageCache`.
+    let man_cache: Rc<RefCell<ManPageCache>> = Rc::new(RefCell::new(HashMap::new()));
 
     update_view(
         &entry,
@@ -533,11 +724,8 @@ fn build_ui(app: &Application) {
         &scroller,
         &shown,
         &doc_selections,
-        &doc_title,
-        &doc_separator,
-        &doc_buffer,
-        &doc_scroller,
-        &doc_panel,
+        &man_cache,
+        &hub,
     );
 
     entry.connect_changed({
@@ -546,11 +734,8 @@ fn build_ui(app: &Application) {
         let scroller = scroller.clone();
         let shown = shown.clone();
         let doc_selections = doc_selections.clone();
-        let doc_title = doc_title.clone();
-        let doc_separator = doc_separator.clone();
-        let doc_buffer = doc_buffer.clone();
-        let doc_scroller = doc_scroller.clone();
-        let doc_panel = doc_panel.clone();
+        let man_cache = man_cache.clone();
+        let hub = hub.clone();
         move |entry| {
             update_view(
                 entry,
@@ -559,11 +744,8 @@ fn build_ui(app: &Application) {
                 &scroller,
                 &shown,
                 &doc_selections,
-                &doc_title,
-                &doc_separator,
-                &doc_buffer,
-                &doc_scroller,
-                &doc_panel,
+                &man_cache,
+                &hub,
             );
         }
     });
@@ -576,11 +758,8 @@ fn build_ui(app: &Application) {
         let scroller = scroller.clone();
         let shown = shown.clone();
         let doc_selections = doc_selections.clone();
-        let doc_title = doc_title.clone();
-        let doc_separator = doc_separator.clone();
-        let doc_buffer = doc_buffer.clone();
-        let doc_scroller = doc_scroller.clone();
-        let doc_panel = doc_panel.clone();
+        let man_cache = man_cache.clone();
+        let hub = hub.clone();
         move |entry, _pspec| {
             update_view(
                 entry,
@@ -589,11 +768,8 @@ fn build_ui(app: &Application) {
                 &scroller,
                 &shown,
                 &doc_selections,
-                &doc_title,
-                &doc_separator,
-                &doc_buffer,
-                &doc_scroller,
-                &doc_panel,
+                &man_cache,
+                &hub,
             );
         }
     });
@@ -607,11 +783,8 @@ fn build_ui(app: &Application) {
         let entry = entry.clone();
         let shown = shown.clone();
         let doc_selections = doc_selections.clone();
-        let doc_title = doc_title.clone();
-        let doc_separator = doc_separator.clone();
-        let doc_buffer = doc_buffer.clone();
-        let doc_scroller = doc_scroller.clone();
-        let doc_panel = doc_panel.clone();
+        let man_cache = man_cache.clone();
+        let hub = hub.clone();
         move |_controller, keyval, _keycode, state| {
             let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
             let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
@@ -642,17 +815,96 @@ fn build_ui(app: &Application) {
                         // capture should generally become the shown doc)
                         // rather than keeping whatever was selected before.
                         doc_selections.borrow_mut().remove(program);
-                        render_doc_hub(
-                            program,
-                            &args_tail(&text),
-                            &doc_selections,
-                            &doc_title,
-                            &doc_separator,
-                            &doc_buffer,
-                            &doc_scroller,
-                        );
+                        render_doc_hub(program, &args_tail(&text), &doc_selections, &man_cache.borrow(), &hub);
                         scroller.set_visible(false);
-                        doc_panel.set_visible(true);
+                        hub.panel.set_visible(true);
+                    }
+                    glib::Propagation::Stop
+                }
+                // Adaptive-manpage (Alt-m): look up the man page named after
+                // the currently-typed subcommand path (e.g. `git commit` ->
+                // `git-commit`, docs/SCOPE.md §5.6), fetching it in the
+                // background if it isn't cached yet. Reuses the doc hub's
+                // existing longest-prefix selection (like Alt-h) rather than
+                // a bespoke "pin this doc" path: once resolved it's just
+                // another entry in the program's doc list, and already
+                // outranks shorter/captured-doc matches for as long as the
+                // typed args still start with its subcommand key. On a miss,
+                // briefly says so before falling back to whatever the normal
+                // selection would already show.
+                gdk::Key::m if alt => {
+                    let text = entry.text();
+                    let program = program_name(&text).to_string();
+                    let key = subcommand_tokens(&args_tail(&text)).to_vec();
+                    let columns = doc_hub_columns(&hub.view);
+
+                    let on_ready = {
+                        let entry = entry.clone();
+                        let doc_selections = doc_selections.clone();
+                        let man_cache = man_cache.clone();
+                        let hub = hub.clone();
+                        let scroller = scroller.clone();
+                        let program = program.clone();
+                        let key = key.clone();
+                        move || {
+                            let found = matches!(
+                                man_cache.borrow().get(&program).and_then(|m| m.get(&key)),
+                                Some(ManPageState::Found(_))
+                            );
+                            doc_selections.borrow_mut().remove(&program);
+                            if found {
+                                let text = entry.text();
+                                render_doc_hub(
+                                    program_name(&text),
+                                    &args_tail(&text),
+                                    &doc_selections,
+                                    &man_cache.borrow(),
+                                    &hub,
+                                );
+                                scroller.set_visible(false);
+                                hub.panel.set_visible(true);
+                                return;
+                            }
+
+                            let name = man_page_name(&program, &key);
+                            set_doc_content(
+                                &hub.buffer,
+                                &hub.scroller,
+                                &format!("zmenu: no man page found for `{name}`."),
+                            );
+                            hub.title.set_text(&format!("man {name}"));
+                            hub.title.set_visible(true);
+                            hub.title.add_css_class("doc-title-stale");
+                            hub.separator.set_visible(true);
+                            scroller.set_visible(false);
+                            hub.panel.set_visible(true);
+
+                            // Brief failure message, then fall back to
+                            // whatever the normal selection would already
+                            // show (docs/SCOPE.md §5.6) — args re-read fresh
+                            // from the entry rather than trusting what was
+                            // typed when Alt-m was pressed.
+                            let entry = entry.clone();
+                            let doc_selections = doc_selections.clone();
+                            let man_cache = man_cache.clone();
+                            let hub = hub.clone();
+                            glib::source::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
+                                let text = entry.text();
+                                render_doc_hub(
+                                    program_name(&text),
+                                    &args_tail(&text),
+                                    &doc_selections,
+                                    &man_cache.borrow(),
+                                    &hub,
+                                );
+                            });
+                        }
+                    };
+
+                    match man_cache.borrow().get(&program).and_then(|m| m.get(&key)).cloned() {
+                        Some(ManPageState::Found(_)) | Some(ManPageState::NotFound) => on_ready(),
+                        Some(ManPageState::Loading) => {} // already in flight
+                        None => fetch_man_page_async(&program, &key, columns, &man_cache, on_ready),
                     }
                     glib::Propagation::Stop
                 }
@@ -667,13 +919,11 @@ fn build_ui(app: &Application) {
                         &args_tail(&text),
                         -1,
                         &doc_selections,
-                        &doc_title,
-                        &doc_separator,
-                        &doc_buffer,
-                        &doc_scroller,
+                        &man_cache.borrow(),
+                        &hub,
                     );
                     scroller.set_visible(false);
-                    doc_panel.set_visible(true);
+                    hub.panel.set_visible(true);
                     glib::Propagation::Stop
                 }
                 gdk::Key::Right if ctrl && shift => {
@@ -683,13 +933,11 @@ fn build_ui(app: &Application) {
                         &args_tail(&text),
                         1,
                         &doc_selections,
-                        &doc_title,
-                        &doc_separator,
-                        &doc_buffer,
-                        &doc_scroller,
+                        &man_cache.borrow(),
+                        &hub,
                     );
                     scroller.set_visible(false);
-                    doc_panel.set_visible(true);
+                    hub.panel.set_visible(true);
                     glib::Propagation::Stop
                 }
                 // Doc hub scrolling — docs/SCOPE.md §5.3. Intercepted
@@ -697,19 +945,19 @@ fn build_ui(app: &Application) {
                 // shadow GtkEntry's own Ctrl-k/Ctrl-u (delete to end/start
                 // of line); scroll_doc_hub no-ops if the hub isn't shown.
                 gdk::Key::j if ctrl => {
-                    scroll_doc_hub(&doc_scroller, &doc_panel, false, 1);
+                    scroll_doc_hub(&hub.scroller, &hub.panel, false, 1);
                     glib::Propagation::Stop
                 }
                 gdk::Key::k if ctrl => {
-                    scroll_doc_hub(&doc_scroller, &doc_panel, false, -1);
+                    scroll_doc_hub(&hub.scroller, &hub.panel, false, -1);
                     glib::Propagation::Stop
                 }
                 gdk::Key::d if ctrl => {
-                    scroll_doc_hub(&doc_scroller, &doc_panel, true, 1);
+                    scroll_doc_hub(&hub.scroller, &hub.panel, true, 1);
                     glib::Propagation::Stop
                 }
                 gdk::Key::u if ctrl => {
-                    scroll_doc_hub(&doc_scroller, &doc_panel, true, -1);
+                    scroll_doc_hub(&hub.scroller, &hub.panel, true, -1);
                     glib::Propagation::Stop
                 }
                 gdk::Key::Down => {

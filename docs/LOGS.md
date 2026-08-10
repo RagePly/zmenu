@@ -275,3 +275,52 @@ same convention as before.
   reading as an internal roadmap. Left a placeholder for a doc-hub screenshot/gif rather than
   generating one — capturing it requires actually running the GUI, which per standing preference
   for this project is the user's step, not this session's.
+
+- **2026-08-10 (branch `0.2.0-manpage-support`)** — Man page support (docs/SCOPE.md §5.6, new).
+  Design decisions worth recording since none were forced/obvious:
+  - **Concurrency**: no async runtime in the dependency tree, and GTK widgets are `!Send`
+    (correctly — GTK is single-threaded), so a background `man` fetch can't just hand widgets to
+    another thread. Went with `std::thread::spawn` for the blocking subprocess, a plain
+    `std::sync::mpsc::channel` to hand the `Option<String>` result back (fully `Send`-safe data
+    only), and `glib::source::timeout_add_local` polling the receiver every 20ms, self-cancelling
+    (`ControlFlow::Break`) the moment a result lands. Considered `futures-channel` (already in the
+    dependency tree transitively via `glib`) + `glib::spawn_future_local` for an event-driven
+    version instead of polling — rejected for now since it would've added a direct dependency and
+    a second concurrency idiom to the codebase for a barely-perceptible latency win (worst case
+    20ms) on a one-shot-per-program fetch.
+  - **Width**: `man`'s `MANWIDTH` env var wraps its output to a given column count. Rather than
+    hardcode one, `doc_hub_columns` asks Pango for the doc view's actual monospace character
+    advance width (`pango_context().metrics()`) and divides the doc hub's real text-area pixel
+    width by it — so wrapping stays correct if the font or `WINDOW_WIDTH_PX` ever changes, rather
+    than drifting out of sync with a guessed constant.
+  - **Overstrike stripping**: `man_page::render` also strips groff's backspace-overstrike bold/
+    underline sequences (`col -bx`'s job) before display. Empirically, this dev machine's `man`/
+    groff (with `MANPAGER=cat`) doesn't actually emit them — output was already clean plain text
+    (verified by hand: `man ls | grep -c $'\x08'` → 0). Kept the stripping anyway since it's a
+    correct no-op where unneeded (covered by a unit test) and a real fix on systems/configs that
+    do emit it; not verified against such a system since none was available here.
+  - **Adaptive-manpage key**: "the subcommands currently typed" was defined as the leading args
+    tokens that don't start with `-` (`subcommand_tokens`), stopping at the first flag — e.g.
+    `git commit -m "x"` → key `["commit"]` → looks up `git-commit`. This was the one real
+    ambiguity in the request: the alternative (join *every* typed token including flags) would
+    produce nonsense lookups like `git-commit--m` for no benefit, and real subcommand-keyed man
+    pages (`git-commit(1)`, `docker-container-ls(1)`) are always named after the subcommand path
+    alone. Verified the naming convention holds on this machine (`man -w git-commit` resolves).
+  - **Wiring man pages into selection, not a separate mechanism**: a man page's cache key
+    (`Vec<String>`, empty for the plain per-program page, subcommand tokens for an adaptive one)
+    reuses the exact same shape as a captured doc's key, so both are merged into one
+    `DocPanelEntry` list per program (`doc_panel_entries`) and flow through the *existing*
+    longest-prefix `default_doc_index`/staleness/cycling logic unchanged. This is what makes
+    Alt-m's "use it while those subcommands are typed, fall back once they're not" requirement
+    fall out for free — no bespoke "pinned selection" state was needed, just get the page into
+    the cache and force a re-selection (`doc_selections.remove(program)`, same pattern Alt-h
+    already used).
+  - **Refactor alongside**: `update_view`/`render_doc_hub`/`render_doc_hub_at`/`cycle_doc` were
+    already carrying 7-11 positional widget parameters each (two had `#[allow(too_many_arguments)]`,
+    flagged as debt in docs/FEEDBACK.md's 0.1.0 review); adding a man-page cache and a doc-view
+    reference on top would have made it worse. Bundled the six doc hub widgets into a `DocHub`
+    struct instead — cuts every one of those signatures back down to 4-8 args and removes both
+    `#[allow]`s, so this lands as a net simplification rather than more of the same debt.
+  - Not yet confirmed against a running build — build/clippy/`cargo test` are clean, but per
+    standing preference for this project, actually launching and exercising the GUI (S2 entry
+    fetch, Alt-m hit/miss, wrapping at the real window width) is the user's step.

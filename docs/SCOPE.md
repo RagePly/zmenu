@@ -28,7 +28,8 @@ not a snapshot of in-progress work.
 
 - Application fuzzy-finding [done] — S1, on `main`.
 - Bash autocompletion [planned, 0.3.0] — arg-completion list, see §6 and §7.
-- Manpage rendering [planned, 0.2.0] — doc hub's man-page-first doc; not started, see §5.5 and §7.
+- Manpage rendering [in progress, 0.2.0] — lazy background fetch on S2 entry, width-fitted plain
+  text, adaptive per-subcommand lookup (`Alt-m`); see §5.6 and §7.
 - Custom output saving [done, 0.1.0] — help capture (bound to `Alt-h`), content-addressed storage
   + JSON index (`src/doc_hub.rs`), multi-doc keying/cycling (§5.5); released as part of `v0.1.0`.
 - Doc hub keyboard scrolling (Ctrl-jk/Ctrl-du) [done, 0.1.0] — see §5.3 and §7.
@@ -112,6 +113,7 @@ the same program.
 | Ctrl-j / Ctrl-k | S2 | Scroll documentation hub down/up one line. |
 | Ctrl-d / Ctrl-u | S2 | Scroll documentation hub down/up one page. |
 | Alt-h | S2 | Run `<command> --help` (or as typed), capture stdout, save it, render it in the doc hub. |
+| Alt-m | S2 | Adaptive-manpage: look up the man page named after the currently-typed subcommand path (e.g. `git commit` → `git-commit`), see §5.6. |
 | CTRL-SHIFT-left/CTRL-SHIFT-right | S2 | Cycle which saved doc (man page vs. saved `--help` output, etc.) is shown in the hub. |
 | up/down or CTRL-n/CTRL-p | S1/S2 | Move selection within the result list / completion list. |
 | Tab/Shift-Tab | S1 | Commit the selected result into the prompt with a trailing space (drops straight into S2) — same as clicking it, not a selection move. |
@@ -124,9 +126,10 @@ If any keybindings is missing, think about what emacs would do.
   XDG-compliant path — `$XDG_DATA_HOME/zmenu` (typically `~/.local/share/zmenu`) — rather than the literal
   `~/.local/zmenu` mentioned earlier, to follow the same convention other CLI/GUI tools use for user data.
 - Multiple cache entries per program, keyed on the *args prefix* used to capture them, stored
-  content-addressed with a JSON index — see §5.5 for the exact scheme. (Man page text, once
-  implemented, is a separate, single per-program entry — it isn't keyed on args, since a man page
-  isn't captured per-subcommand the way `--help` output is.)
+  content-addressed with a JSON index — see §5.5 for the exact scheme. (Man pages are also keyed
+  on an args prefix, the subcommand path — see §5.6 — but held in memory only for the running
+  session, not persisted to this on-disk store; a fresh `man` lookup is cheap enough not to need
+  it, unlike a captured `--help` run.)
 
 ### 5.5 Doc Hub: Multiple Docs Per Program
 
@@ -188,6 +191,44 @@ order (alphabetical by key is the simplest default; revisit if that's not intuit
 are enough docs to notice). Manually cycling overrides the automatic longest-prefix selection
 until the typed args change again, at which point automatic selection takes back over.
 
+### 5.6 Man Pages
+
+Man pages slot into the same key/prefix/cycling machinery §5.5 already describes for captured
+`--help` docs, rather than being a bolted-on separate panel — a man entry's "key" is an args
+prefix exactly like a captured doc's, so the existing longest-prefix default-selection, staleness
+(red title), and cycling logic apply to both uniformly with no special-casing.
+
+**Fetching.** No man page is looked up until the program it belongs to is actually current in S2
+— never eagerly for every binary on `PATH`, and never before S2 is entered. The lookup itself
+runs on a background OS thread (`std::thread::spawn`, result handed back to the GTK main loop via
+a channel polled on a short local timeout) so the UI never blocks on it, even for a slow first
+`man`-database read. Results are cached in memory per `(program, key)` for the running session
+only — see §5.4 for why this doesn't join the on-disk store captured docs use.
+
+**Rendering.** Plain text, not the formatted/paginated output a terminal would show: `man <name>`
+is run with `MANPAGER=cat` (skip an interactive pager — stdout isn't a tty anyway) and `MANWIDTH`
+set to the doc hub's actual current column count, so wrapping matches what the panel can really
+display instead of an arbitrary guess. Column count is derived from the doc hub's monospace font's
+real rendered character-advance width (via Pango font metrics on the doc view) divided into its
+text area's pixel width — not a hardcoded number — so it stays correct if the font or window width
+ever changes. groff's backspace-based bold/underline overstrike sequences (emitted even for
+non-tty output) are stripped to plain characters before display, the same transformation `col -bx`
+does.
+
+**Adaptive-manpage (`Alt-m`).** Many programs split their man page by subcommand rather than
+having one page cover everything (`git-commit(1)`, `docker-container-ls(1)`, etc.). `Alt-m` takes
+the currently-typed args' leading tokens that don't look like flags (stops at the first token
+starting with `-` — that's the subcommand path, e.g. `git commit -m` → `[commit]`), joins them to
+the program name with `-` (→ `git-commit`), and looks that up as its own man page keyed on exactly
+those leading tokens. Once resolved, it's just another entry in the program's doc list — the
+existing longest-prefix selection already prefers it over a less-specific match for as long as the
+typed args still start with that subcommand path, and treats it as any other doc (including
+red-titling it stale) once they don't; no separate "manually pinned" state is needed. On a lookup
+miss (no such page), the doc hub briefly shows a message saying so, then falls back to whatever
+the normal selection would already be showing (a matching captured doc, a less-specific man page,
+or the empty-state placeholder) — `Alt-m` never leaves the hub worse off than before it was
+pressed.
+
 ## 6. Open Questions
 
 - How does the user get back from S2 to S1 (edit the app name after already having typed a space)? Backspace
@@ -225,11 +266,12 @@ Merging a milestone's last piece into `main` is what closes it out.
   committing a result to the prompt, and the `--clean-cache` CLI flag (§8) that manages this
   milestone's own cache. A post-release review of this milestone lives in docs/FEEDBACK.md; the
   concrete follow-up tasks it produced are tracked in docs/TODO.md.
-- **0.2.0 — Manpage support.** The doc hub's man-page lookup and rendering, sorting first in a
-  program's doc cycle, ahead of its args-keyed `--help` captures (§5.5's "man page, once
-  implemented, sorts first" rule, previously unimplemented). Also carries a docs/FEEDBACK.md
-  follow-up: refactoring the project's docstrings and README.md — see docs/TODO.md for the
-  breakdown.
+- **0.2.0 — Manpage support.** *(in progress)* The doc hub's man-page lookup and rendering,
+  sorting first in a program's doc cycle, ahead of its args-keyed `--help` captures (§5.5's "man
+  page, once implemented, sorts first" rule); lazy background fetch on S2 entry, width-fitted
+  plain-text rendering, and adaptive per-subcommand lookup bound to `Alt-m` — see §5.6. Also
+  carried a docs/FEEDBACK.md follow-up, now done: refactoring the project's docstrings and
+  README.md — see docs/TODO.md for the breakdown.
 - **0.3.0 — Autocompletion.** The argument-completion panel below the prompt (§5.2's third S2
   panel, `docs/SCOPE.md`'s original layout), including resolving the bash-completion-reuse open
   question in §6 as part of the work, not before it.
