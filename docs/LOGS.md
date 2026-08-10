@@ -421,3 +421,25 @@ same convention as before.
   `rerender_doc_hub` does it for them. Documented the "re-run on doc-list change, not just
   args-change" refinement in docs/SCOPE.md §5.5, since the original rule only accounted for args
   changing. Width is still open — explicitly deferred by the user to address separately.
+
+- **2026-08-10 (same branch) — cycling ignored args relevance entirely.** Fourth real-build
+  report, and the first one where the default-selection logic (verified against the reported
+  scenarios via unit tests last round) genuinely wasn't the problem: with `git log` typed
+  (correctly showing `man git-log`), cycling right landed on `git add --help` instead of `git log
+  --help`. Root cause: `cycle_doc` cycled through `doc_panel_entries`'s raw storage order — man
+  pages sorted by key, then captured docs sorted by key, a fixed order *independent of what's
+  typed* (this was the documented behavior, from the original open-question answer, not a
+  regression) — so stepping past the best match for the current subcommand could land on a
+  *different* subcommand's docs before reaching the current one's own less-specific-but-still-
+  relevant match. Fixed by making `doc_panel_entries` itself order every entry by relevance to
+  `args` (prefix-matching candidates first, longest first, man-before-captured tie-break;
+  everything else alphabetical by key after that) rather than a fixed program-wide order — this
+  is also what the default selection wants, so `default_doc_index` collapsed to "index 0 if it's
+  actually a candidate, else fall back to `previous`/index 0", since the list is now pre-sorted to
+  put the right answer at the front. One mechanism now serves both default-selection and cycling
+  instead of two. Extracted the sort comparator into `doc_relevance_order` so it's unit-testable
+  directly (sorting a hand-built list and asserting the resulting order) without `doc_hub`'s
+  on-disk captured-doc lookup in the way; added a test reproducing the exact reported `git
+  log`/`git add` scenario, plus updated the two prior tests that had asserted against
+  `default_doc_index`'s old (pre-sort, full-search) contract. Documented the new cycle order in
+  docs/SCOPE.md §5.5, superseding the "alphabetical by key" open-question answer it came from.

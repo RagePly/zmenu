@@ -189,11 +189,17 @@ separated by a horizontal rule, same font size as the body (not a bigger "headin
   flagged red since it doesn't actually apply to what's currently typed.
 
 **Cycling.** `Ctrl-Shift-Left` / `Ctrl-Shift-Right` (already listed in §5.3) cycle through *all*
-saved docs for the current program (not just prefix candidates) — man page first once that
-exists (per the existing open-question answer), then the args-keyed docs in some deterministic
-order (alphabetical by key is the simplest default; revisit if that's not intuitive once there
-are enough docs to notice). Manually cycling overrides the automatic longest-prefix selection
-until the typed args change again, at which point automatic selection takes back over.
+saved docs for the current program (not just prefix candidates), ordered by relevance to the
+currently-typed args, not a fixed program-wide order: prefix-matching candidates first, longest
+(most specific) first among those, man before captured on a tie; everything else (docs for a
+*different* subcommand of the same program) follows, alphabetical by key, same man-before-captured
+tie-break. This means cycling from the best match for what's typed reaches the *next-best* match
+for that same subcommand before it ever reaches a doc for an unrelated one — e.g. typing `git log`
+and cycling right from `man git-log` reaches `git log --help` next, not `git add --help` (a
+fixed man-then-alphabetical order, tried first, got this wrong: an unrelated subcommand's docs
+could sort ahead of the current one's own less-specific-but-still-relevant match). Manually
+cycling overrides the automatic longest-prefix selection until the typed args change again, at
+which point automatic selection takes back over.
 
 ### 5.6 Man Pages
 
@@ -272,7 +278,9 @@ background lookup is simply cached as `NotFound` and contributes nothing to the 
   one is shown (red-titled) by default? Answer: prefer an active cycle selection if one exists, else
   the first doc in cycle order.
 - (2026-08-09, §5.5) Cycle order for args-keyed docs (man page aside, once that exists)? Answer:
-  alphabetical by key.
+  alphabetical by key. Superseded 2026-08-10 (§5.5 "Cycling"): ordered by relevance to the
+  currently-typed args first (prefix candidates, longest first, man-before-captured tie-break),
+  alphabetical by key only as the tie-break among docs for a subcommand *not* currently typed.
 
 ## 7. Milestones
 

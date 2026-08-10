@@ -425,12 +425,47 @@ impl DocPanelEntry {
     }
 }
 
-/// All docs available for `program`: resolved man pages first (sorted by
-/// key), then captured `--help` docs alphabetically by key — matching
-/// docs/SCOPE.md §5.5/§5.6's cycle order. A man page still `Loading`, not
-/// found, or never triggered contributes nothing yet; the hub just shows
-/// whatever else is available until a fetch lands and re-renders.
-fn doc_panel_entries(program: &str, man_cache: &ManPageCache) -> Vec<DocPanelEntry> {
+/// Orders two doc entries by relevance to the currently-typed `args`: a key
+/// that's a prefix of `args` sorts before one that isn't; among prefix
+/// matches, the longer (more specific) key wins; among non-matches,
+/// alphabetical by key. Man pages win a tie against a captured doc at
+/// equal specificity either way (docs/SCOPE.md §5.6). Extracted from
+/// `doc_panel_entries`'s sort so it can be unit-tested directly against a
+/// hand-built list, without needing `doc_hub`'s on-disk captured docs.
+fn doc_relevance_order(a: &DocPanelEntry, b: &DocPanelEntry, args: &[String]) -> std::cmp::Ordering {
+    let man_first = |a: &DocPanelEntry, b: &DocPanelEntry| b.is_man().cmp(&a.is_man());
+    match (is_prefix(a.key(), args), is_prefix(b.key(), args)) {
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        (true, true) => b.key().len().cmp(&a.key().len()).then_with(|| man_first(a, b)),
+        (false, false) => a.key().cmp(b.key()).then_with(|| man_first(a, b)),
+    }
+}
+
+/// All docs available for `program`, ordered by relevance to the
+/// currently-typed `args` rather than a fixed program-wide order. Entries
+/// whose key is a prefix of `args` sort first ("candidates" in
+/// docs/SCOPE.md §5.5's terms), ranked by longest-key-first (most specific
+/// wins) with man before captured on a length tie (§5.6) — this is also
+/// what makes `default_doc_index` below trivial: index 0 of this list
+/// already *is* the correct default pick. Everything else (docs for a
+/// *different* subcommand of the same program) follows, grouped
+/// alphabetically by key with the same man-before-captured tie-break.
+///
+/// This ordering is also what `Ctrl-Shift-Left`/`Right` cycling walks. It
+/// used to be a fixed man-then-alphabetical order independent of what was
+/// typed, which meant cycling from the best match for the current args
+/// could land on a doc for a completely unrelated subcommand before
+/// reaching the next-best match for the one actually being typed — e.g.
+/// typing `git log` and cycling from `man git-log` landing on `git add
+/// --help` instead of `git log --help`. Ranking the whole list by
+/// relevance fixes both default-selection and cycling with one mechanism
+/// instead of two.
+///
+/// A man page still `Loading`, not found, or never triggered contributes
+/// nothing yet; the hub just shows whatever else is available until a
+/// fetch lands and re-renders.
+fn doc_panel_entries(program: &str, man_cache: &ManPageCache, args: &[String]) -> Vec<DocPanelEntry> {
     let mut entries: Vec<DocPanelEntry> = man_cache
         .get(program)
         .into_iter()
@@ -444,7 +479,6 @@ fn doc_panel_entries(program: &str, man_cache: &ManPageCache) -> Vec<DocPanelEnt
             _ => None,
         })
         .collect();
-    entries.sort_by(|a, b| a.key().cmp(b.key()));
 
     entries.extend(
         doc_hub::docs_for_program(program)
@@ -452,11 +486,19 @@ fn doc_panel_entries(program: &str, man_cache: &ManPageCache) -> Vec<DocPanelEnt
             .map(DocPanelEntry::Captured),
     );
 
+    entries.sort_by(|a, b| doc_relevance_order(a, b, args));
+
     eprintln!(
-        "zmenu: debug: doc_panel_entries program={program:?} entries=[{}]",
+        "zmenu: debug: doc_panel_entries program={program:?} args={args:?} entries=[{}]",
         entries
             .iter()
-            .map(|e| format!("{{key={:?} is_man={} title={:?}}}", e.key(), e.is_man(), e.title()))
+            .map(|e| format!(
+                "{{key={:?} is_man={} matches_args={} title={:?}}}",
+                e.key(),
+                e.is_man(),
+                is_prefix(e.key(), args),
+                e.title()
+            ))
             .collect::<Vec<_>>()
             .join(", ")
     );
@@ -464,37 +506,20 @@ fn doc_panel_entries(program: &str, man_cache: &ManPageCache) -> Vec<DocPanelEnt
     entries
 }
 
-/// Longest saved key that's a prefix of `args` wins; if none match, fall
-/// back to `previous` (a prior selection for this program, manual or auto)
-/// if it's still in range, else the first doc. `docs` must be non-empty.
-/// Ties (equal key length between a man page and a captured doc) go to the
-/// man page — it's the more authoritative source — which needs stating
-/// explicitly here rather than leaning on `max_by_key`'s "last element on a
-/// tie" behavior: man entries sort first in `doc_panel_entries`, so without
-/// this the tie would silently go the other way (docs/SCOPE.md §5.6).
+/// The default doc to show for `args`: index 0 if it's actually a prefix
+/// match (`doc_panel_entries` already sorted the best-matching candidate
+/// there), else fall back to `previous` (a prior selection for this
+/// program, manual or auto) if it's still in range, else index 0 anyway —
+/// "the first doc in cycle order" per docs/SCOPE.md §5.5's fallback rule,
+/// which this list's ordering already provides for free. `docs` must be
+/// non-empty.
 fn default_doc_index(docs: &[DocPanelEntry], args: &[String], previous: Option<usize>) -> usize {
-    let candidates: Vec<(usize, &[String], bool)> = docs
-        .iter()
-        .enumerate()
-        .filter(|(_, d)| is_prefix(d.key(), args))
-        .map(|(i, d)| (i, d.key(), d.is_man()))
-        .collect();
-
-    let index = candidates
-        .iter()
-        .copied()
-        .max_by_key(|(_, key, is_man)| (key.len(), *is_man))
-        .map(|(i, _, _)| i)
-        .or_else(|| previous.filter(|&i| i < docs.len()))
-        .unwrap_or(0);
+    let best_is_candidate = docs.first().is_some_and(|d| is_prefix(d.key(), args));
+    let index = if best_is_candidate { 0 } else { previous.filter(|&i| i < docs.len()).unwrap_or(0) };
 
     eprintln!(
-        "zmenu: debug: default_doc_index args={args:?} candidates=[{}] previous={previous:?} -> chosen_index={index} chosen={{key={:?} is_man={} title={:?}}}",
-        candidates
-            .iter()
-            .map(|(i, key, is_man)| format!("{{i={i} key={key:?} is_man={is_man}}}"))
-            .collect::<Vec<_>>()
-            .join(", "),
+        "zmenu: debug: default_doc_index args={args:?} best_is_candidate={best_is_candidate} \
+         previous={previous:?} -> chosen_index={index} chosen={{key={:?} is_man={} title={:?}}}",
         docs.get(index).map(|d| d.key()),
         docs.get(index).map(|d| d.is_man()).unwrap_or(false),
         docs.get(index).map(|d| d.title())
@@ -545,7 +570,7 @@ fn render_doc_hub(
     man_cache: &ManPageCache,
     hub: &DocHub,
 ) {
-    let docs = doc_panel_entries(program, man_cache);
+    let docs = doc_panel_entries(program, man_cache, args);
     if docs.is_empty() {
         selections.borrow_mut().remove(program);
         render_doc_hub_at(&docs, 0, args, program, hub);
@@ -590,7 +615,7 @@ fn cycle_doc(
     man_cache: &ManPageCache,
     hub: &DocHub,
 ) {
-    let docs = doc_panel_entries(program, man_cache);
+    let docs = doc_panel_entries(program, man_cache, args);
     if docs.is_empty() {
         return;
     }
@@ -1392,7 +1417,7 @@ fn launch(command_line: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{completed_subcommand_tokens, default_doc_index, doc_hub, DocPanelEntry};
+    use super::{completed_subcommand_tokens, default_doc_index, doc_hub, doc_relevance_order, DocPanelEntry};
 
     fn v(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
@@ -1414,25 +1439,53 @@ mod tests {
         })
     }
 
+    fn sort(mut docs: Vec<DocPanelEntry>, args: &[String]) -> Vec<DocPanelEntry> {
+        docs.sort_by(|a, b| doc_relevance_order(a, b, args));
+        docs
+    }
+
+    fn titles(docs: &[DocPanelEntry]) -> Vec<&str> {
+        docs.iter().map(|d| d.title()).collect()
+    }
+
     #[test]
     fn longer_prefix_wins_regardless_of_kind() {
         // args = ["b", "c"]: a captured doc keyed ["b"] beats a man page
         // keyed [] (the program's own top-level page) — longer prefix wins
         // no matter which kind it is.
-        let docs = vec![man(&[]), captured(&["b"])];
-        assert_eq!(default_doc_index(&docs, &v(&["b", "c"]), None), 1);
+        let docs = sort(vec![man(&[]), captured(&["b"])], &v(&["b", "c"]));
+        assert_eq!(titles(&docs), vec!["b", "man "]);
+        assert_eq!(default_doc_index(&docs, &v(&["b", "c"]), None), 0);
     }
 
     #[test]
     fn man_page_wins_a_tied_prefix_length() {
         // args = ["b", "c"]: a man page keyed ["b"] and a captured doc also
-        // keyed ["b"] are tied in specificity — the man page wins the tie.
-        let docs = vec![captured(&["b"]), man(&["b"])];
-        assert_eq!(default_doc_index(&docs, &v(&["b", "c"]), None), 1);
+        // keyed ["b"] are tied in specificity — the man page wins the tie,
+        // regardless of which order they started in.
+        for docs in [vec![captured(&["b"]), man(&["b"])], vec![man(&["b"]), captured(&["b"])]] {
+            let docs = sort(docs, &v(&["b", "c"]));
+            assert_eq!(titles(&docs), vec!["man b", "b"]);
+            assert_eq!(default_doc_index(&docs, &v(&["b", "c"]), None), 0);
+        }
+    }
 
-        // Order in the list shouldn't matter for the tie-break.
-        let docs = vec![man(&["b"]), captured(&["b"])];
-        assert_eq!(default_doc_index(&docs, &v(&["b", "c"]), None), 0);
+    #[test]
+    fn cycle_order_matches_relevance_not_a_fixed_program_wide_order() {
+        // Reproduces the exact reported scenario: typed "git log", docs
+        // for both "log" and an unrelated "add" subcommand exist. Cycling
+        // must walk the "log"-relevant docs (longest-prefix, man first)
+        // before falling through to the unrelated "add" ones — not a fixed
+        // man-then-alphabetical order that ignores what's typed.
+        let docs = sort(
+            vec![man(&[]), man(&["log"]), captured(&["add"]), captured(&["log"])],
+            &v(&["log"]),
+        );
+        assert_eq!(
+            titles(&docs),
+            vec!["man log", "log", "man ", "add"],
+            "expected man-git-log, git-log --help, man-git, git-add --help in that order"
+        );
     }
 
     #[test]
