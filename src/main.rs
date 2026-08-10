@@ -283,8 +283,8 @@ fn render_doc_hub_at(
 
 /// Selects (auto-matching unless the args are unchanged from a previous
 /// selection, manual or not — see `DocSelection`) and renders the doc hub
-/// for `program`/`args`. Independent of the current stage: the Alt-h
-/// handler needs to force this regardless of cursor position, and cycling
+/// for `program`/`args`. Independent of the current stage: help capture
+/// needs to force this regardless of cursor position, and doc cycling
 /// needs to set an explicit index rather than auto-select — both call
 /// `render_doc_hub_at` directly instead of this, see below.
 fn render_doc_hub(
@@ -458,11 +458,10 @@ fn build_ui(app: &Application) {
     //
     // Shrinks to fit its content up to MAX_LIST_HEIGHT_PX, same as the
     // search list's `scroller` below, and for the same reason that one
-    // works: `vscrollbar_policy(Automatic)` (not `Never` — see git history
-    // on this line for why that matters) makes GTK actually honor
-    // `min/max-content-height`, and `propagate_natural_height` is what
-    // makes the *natural* (shrink-to-fit) size follow the child's content
-    // within that clamp. Per gtk_scrolled_window_measure(), Never
+    // works: `vscrollbar_policy(Automatic)` (not `Never`) makes GTK
+    // actually honor `min/max-content-height`, and `propagate_natural_height`
+    // is what makes the *natural* (shrink-to-fit) size follow the child's
+    // content within that clamp. Per gtk_scrolled_window_measure(), Never
     // unconditionally sizes to fit all content regardless of
     // min/max-content-height, which both breaks the cap for long content
     // and is irrelevant to shrinking for short content — Automatic is
@@ -493,7 +492,9 @@ fn build_ui(app: &Application) {
     // Title/hline header above the doc content, showing the exact command
     // the shown doc was captured with — same font size as the body (no
     // "heading" styling), red when the shown doc isn't actually a prefix
-    // match for what's currently typed (docs/SCOPE.md §5.5).
+    // match for what's currently typed: it's still shown as a fallback
+    // (better than nothing), but the color warns that it may not apply to
+    // the args as they stand right now (docs/SCOPE.md §5.5).
     let doc_title = gtk::Label::builder()
         .xalign(0.0)
         .margin_start(8)
@@ -628,10 +629,11 @@ fn build_ui(app: &Application) {
                     app.quit();
                     glib::Propagation::Stop
                 }
-                // Alt-h: run whatever's currently typed (e.g. `git --help`),
-                // capture its stdout, save it, and show it in the doc hub —
-                // regardless of cursor position, since invoking this is an
-                // explicit request to see the result. docs/SCOPE.md §5.3.
+                // Help capture (Alt-h): run whatever's currently typed (e.g.
+                // `git --help`), capture its stdout, save it, and show it in
+                // the doc hub — regardless of cursor position, since
+                // invoking this is an explicit request to see the result.
+                // docs/SCOPE.md §5.3.
                 gdk::Key::h if alt => {
                     let text = entry.text();
                     if doc_hub::capture_help(&text).is_some() {
@@ -654,9 +656,10 @@ fn build_ui(app: &Application) {
                     }
                     glib::Propagation::Stop
                 }
-                // Cycle through all saved docs for the current program,
-                // scoped to whatever's typed regardless of stage (mirrors
-                // Alt-h) — docs/SCOPE.md §5.3/§5.5.
+                // Doc cycling: cycle through all saved docs for the current
+                // program, scoped to whatever's typed regardless of stage
+                // (same cursor-position independence as help capture) —
+                // docs/SCOPE.md §5.3/§5.5.
                 gdk::Key::Left if ctrl && shift => {
                     let text = entry.text();
                     cycle_doc(
@@ -713,13 +716,13 @@ fn build_ui(app: &Application) {
                     move_selection(&list_box, &scroller, shown.borrow().len(), 1);
                     glib::Propagation::Stop
                 }
-                // Tab/Shift-Tab no longer cycle the selection (that was a
-                // trial, see docs/STYLE.md) — in Search stage they commit
-                // the selected result into the prompt, same as clicking it.
-                // Scoped to Search stage only: in Args stage list_box can
-                // still hold a stale selection from before the space was
-                // typed (its rows aren't cleared on stage switch, just
-                // hidden), and committing that would clobber typed args.
+                // Tab/Shift-Tab don't move the selection (docs/STYLE.md) —
+                // in Search stage they commit the selected result into the
+                // prompt, same as clicking it. Scoped to Search stage only:
+                // in Args stage list_box can still hold a stale selection
+                // from before the space was typed (its rows aren't cleared
+                // on stage switch, just hidden), and committing that would
+                // clobber typed args.
                 gdk::Key::Tab | gdk::Key::ISO_Left_Tab
                     if stage_for(&entry.text(), entry.position()) == Stage::Search =>
                 {

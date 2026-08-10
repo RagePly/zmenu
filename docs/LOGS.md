@@ -253,3 +253,25 @@ same convention as before.
   entry text to `"{name} "` instead of bare `name` — the cursor, placed at the end via
   `select_region(-1, -1)`, then already sits past the program-name token, so `stage_for` reads it
   as Args immediately.
+
+- **2026-08-10** — Docstring/README refactor, per the docs/FEEDBACK.md 0.1.0 review and its
+  docs/TODO.md follow-up under 0.2.0. Applied the review's naming diagnosis directly: several
+  comments referred to the help-capture feature only by its keybinding ("Alt-h") rather than a
+  standing concept name, making the prose brittle to a rebind and ungreppable by behavior. Fixed
+  in `src/main.rs` (the doc-cycling and render_doc_hub comments now say "help capture"/"doc
+  cycling", keeping the literal key only at the two sites — the key-match arm and the empty-state
+  copy — where naming the physical key is the actual job) and `src/doc_hub.rs` (dropped a "per the
+  user's request" clause that cited an off-stage conversation instead of the engineering reason,
+  already stated in the same comment). Also cut a "see git history on this line" pointer and a
+  "that was a trial" historical aside from two other `main.rs` comments, replacing both with
+  self-contained statements of the current behavior, and added the missing "why" (not just the
+  trigger) to the doc-title-stale comment. `src/cli.rs`'s `Cli` doc comment — which is the literal
+  shipped `zmenu --help` text via clap's `about` — was rewritten to lead with the inline-help
+  differentiator instead of the dmenu/fzf lineage credit. README.md was rewritten wholesale:
+  leads with the doc-hub differentiator, names rofi/wofi/fuzzel/tofi and says why zmenu is
+  different, explains what help capture actually does and its lack of sandboxing/timeout plainly
+  instead of glossing over it, documents the real keybindings in a table sourced from
+  docs/SCOPE.md §5.3, and reframes the Milestones section around what already works rather than
+  reading as an internal roadmap. Left a placeholder for a doc-hub screenshot/gif rather than
+  generating one — capturing it requires actually running the GUI, which per standing preference
+  for this project is the user's step, not this session's.

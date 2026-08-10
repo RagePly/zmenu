@@ -6,9 +6,9 @@ use std::path::PathBuf;
 /// A single captured doc for a program, keyed on the args typed before the
 /// help-invoking token (see `derive_key`). `content_hash` names the file
 /// under `docs_dir()` holding the captured text; storage is content-
-/// addressed (an MD5 hash of that text), not path-based, per the user's
-/// request — this also means two captures with byte-identical output share
-/// one file on disk instead of duplicating it.
+/// addressed (an MD5 hash of that text), not path-based — this also means
+/// two captures with byte-identical output share one file on disk instead
+/// of duplicating it.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct DocEntry {
     /// The exact command line this doc was captured with, e.g. `"pacman -Q --help"`.

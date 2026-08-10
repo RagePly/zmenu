@@ -1,6 +1,7 @@
 use clap::Parser;
 
-/// A GUI application launcher (play on `dmenu` and `fzf`).
+/// Fuzzy-find and launch anything on PATH, with inline argument help shown
+/// at the prompt instead of a terminal.
 #[derive(Parser)]
 #[command(name = "zmenu", version, about)]
 pub struct Cli {

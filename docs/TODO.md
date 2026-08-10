@@ -19,21 +19,10 @@ file tracks what's left, not history; see docs/LOGS.md for the reasoning behind 
 - [ ] Man-page rendering in the doc hub, reusing the existing `GtkTextView` doc panel
 - [ ] Man page sorts first in a program's doc cycle, ahead of its args-keyed `--help` captures
       (SCOPE.md §5.5's "man page, once implemented, sorts first" rule)
-- [ ] **Refactor the project's docstrings and README.md**, per docs/FEEDBACK.md's 0.1.0 review:
-  - Give keybinding-triggered features (help capture, doc cycling, doc-hub scrolling) a concept
-    name independent of their bound key in comments and docs — keep the raw keybind only where a
-    table or end-user-facing string genuinely needs to name the physical key
-  - Remove session-leakage phrasing from comments (e.g. `doc_hub.rs`'s "per the user's request")
-  - Stop citing "see git history on this line" as an explanation — state the reasoning inline
-  - Replace historical narration in comments ("that was a trial") with a statement of the
-    current invariant instead
-  - Apply the self-contained-reasoning-plus-citation standard already used well at
-    `main.rs:634`/`main.rs:692` everywhere a comment cites SCOPE.md/STYLE.md as backing
-  - Rewrite the README: engage with actual competitors (rofi/wofi/fuzzel), lead with the doc-hub
-    differentiator instead of burying it, document the real keybindings, add a screenshot/gif,
-    and fix the Milestones section so it reads as a pitch rather than an internal roadmap
-  - Rewrite `src/cli.rs`'s `Cli` doc comment (it's the literal `zmenu --help` text via clap's
-    `about`) so it describes the tool's differentiator, not just its lineage
+- [x] **Refactor the project's docstrings and README.md**, per docs/FEEDBACK.md's 0.1.0 review
+      (see docs/LOGS.md for the dated entry). Still outstanding from that pass:
+  - Add a real screenshot/gif of the doc hub to the README (left as a placeholder — needs a
+    human to capture it, not generated in-session)
 
 ## 0.3.0 — Autocompletion
 
