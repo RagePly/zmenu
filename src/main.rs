@@ -152,6 +152,12 @@ fn monitor_anchor_margins() -> (i32, i32) {
     let (monitor_width, monitor_height) = primary_monitor_size();
     let margin_left = ((monitor_width - WINDOW_WIDTH_PX) / 2).max(0);
     let margin_bottom = ((monitor_height - ENTRY_HEIGHT_ESTIMATE_PX) / 2).max(0);
+    eprintln!(
+        "zmenu: debug: startup sizing monitor_width={monitor_width} monitor_height={monitor_height} \
+         WINDOW_WIDTH_PX={WINDOW_WIDTH_PX} MAX_LIST_HEIGHT_PX={MAX_LIST_HEIGHT_PX} \
+         ENTRY_HEIGHT_ESTIMATE_PX={ENTRY_HEIGHT_ESTIMATE_PX} DOC_TEXT_MARGIN_PX={DOC_TEXT_MARGIN_PX} \
+         margin_left={margin_left} margin_bottom={margin_bottom}"
+    );
     (margin_left, margin_bottom)
 }
 
@@ -306,7 +312,17 @@ fn doc_hub_columns(doc_view: &gtk::TextView) -> u16 {
     let allocated_px = doc_view.width();
     let base_px = if allocated_px > 0 { allocated_px } else { WINDOW_WIDTH_PX };
     let usable_px = (base_px - 2 * DOC_TEXT_MARGIN_PX).max(char_width_px);
-    ((usable_px / char_width_px) as u16).saturating_sub(SAFETY_MARGIN_COLUMNS)
+    let raw_columns = usable_px / char_width_px;
+    let columns = (raw_columns as u16).saturating_sub(SAFETY_MARGIN_COLUMNS);
+
+    eprintln!(
+        "zmenu: debug: doc_hub_columns SAMPLE_LEN={SAMPLE_LEN} sample_width_px={sample_width_px} \
+         char_width_px={char_width_px} allocated_px={allocated_px} WINDOW_WIDTH_PX={WINDOW_WIDTH_PX} \
+         base_px={base_px} DOC_TEXT_MARGIN_PX={DOC_TEXT_MARGIN_PX} usable_px={usable_px} \
+         raw_columns={raw_columns} SAFETY_MARGIN_COLUMNS={SAFETY_MARGIN_COLUMNS} final_columns={columns}"
+    );
+
+    columns
 }
 
 /// Kicks off a background `man` lookup for `(program, key)` unless one is
@@ -322,20 +338,29 @@ fn fetch_man_page_async(
     cache: &Rc<RefCell<ManPageCache>>,
     on_done: impl Fn() + 'static,
 ) {
+    let name = man_page_name(program, key);
     if cache.borrow().get(program).and_then(|m| m.get(key)).is_some() {
+        eprintln!(
+            "zmenu: debug: man fetch SKIPPED (already cached) program={program:?} key={key:?} name={name:?}"
+        );
         return;
     }
+    eprintln!(
+        "zmenu: debug: man fetch STARTING program={program:?} key={key:?} name={name:?} columns={columns}"
+    );
     cache
         .borrow_mut()
         .entry(program.to_string())
         .or_default()
         .insert(key.to_vec(), ManPageState::Loading);
 
-    let name = man_page_name(program, key);
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(man_page::render(&name, columns));
-    });
+    {
+        let name = name.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(man_page::render(&name, columns));
+        });
+    }
 
     let cache = cache.clone();
     let program = program.to_string();
@@ -343,6 +368,12 @@ fn fetch_man_page_async(
     glib::source::timeout_add_local(std::time::Duration::from_millis(20), move || {
         match rx.try_recv() {
             Ok(result) => {
+                eprintln!(
+                    "zmenu: debug: man fetch FINISHED program={program:?} key={key:?} name={name:?} \
+                     success={} content_len={:?}",
+                    result.is_some(),
+                    result.as_ref().map(|s| s.len())
+                );
                 cache.borrow_mut().entry(program.clone()).or_default().insert(
                     key.clone(),
                     result.map(ManPageState::Found).unwrap_or(ManPageState::NotFound),
@@ -560,14 +591,26 @@ fn completed_subcommand_tokens(text: &str, cursor: i32) -> Vec<String> {
         .map_or(text.len(), |(i, _)| i);
     let before_cursor = &text[..cursor_byte_idx];
     let Some(space_idx) = before_cursor.find(' ') else {
+        eprintln!(
+            "zmenu: debug: parse text={text:?} cursor={cursor} before_cursor={before_cursor:?} \
+             -> no program/args boundary yet, last_token_ready=n/a completed_subcommands=[]"
+        );
         return Vec::new();
     };
     let args_before_cursor = &before_cursor[space_idx + 1..];
     let mut tokens: Vec<String> = args_before_cursor.split_whitespace().map(str::to_string).collect();
-    if !tokens.is_empty() && !args_before_cursor.ends_with(char::is_whitespace) {
+    let raw_tokens = tokens.clone();
+    let last_token_ready = tokens.is_empty() || args_before_cursor.ends_with(char::is_whitespace);
+    if !last_token_ready {
         tokens.pop();
     }
-    subcommand_tokens(&tokens).to_vec()
+    let result = subcommand_tokens(&tokens).to_vec();
+    eprintln!(
+        "zmenu: debug: parse text={text:?} cursor={cursor} args_before_cursor={args_before_cursor:?} \
+         raw_tokens={raw_tokens:?} last_token_ready={last_token_ready} \
+         completed_tokens={tokens:?} completed_subcommands={result:?}"
+    );
+    result
 }
 
 /// Re-renders the doc hub for whatever's actually in `entry` right now,
