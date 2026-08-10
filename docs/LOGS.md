@@ -324,3 +324,40 @@ same convention as before.
   - Not yet confirmed against a running build — build/clippy/`cargo test` are clean, but per
     standing preference for this project, actually launching and exercising the GUI (S2 entry
     fetch, Alt-m hit/miss, wrapping at the real window width) is the user's step.
+
+  **First real-build feedback, same day** — four issues reported after actually running it:
+  1. Man pages wrapped too wide (~10 characters over), rendered as GTK's own word-wrap visibly
+     kicking in on top of `man`'s line breaks. Root cause: `doc_hub_columns` used
+     `PangoFontMetrics::approximate_char_width`, which Pango's own docs call out as inexact — it
+     came out a few pixels narrower than the font's real advance width, so the computed column
+     count was too high and `man` wrapped later than the panel could actually fit. Fixed by
+     measuring a real run of 40 digits through `Widget::create_pango_layout` +
+     `Layout::pixel_size()` instead (the same technique terminal emulators use to size a
+     monospace cell) and subtracting a 1-column safety margin for any remaining rounding.
+  2. The man page stopped being shown the moment *any* captured `--help` doc had a same-or-longer
+     matching key — including ties, which shouldn't lose. Root cause: `default_doc_index` picked
+     the doc with `max_by_key(|d| d.key().len())`, and `Iterator::max_by_key` returns the *last*
+     element on a tie; `doc_panel_entries` puts man entries first and captured entries after, so
+     a tie (both empty keys is the common case — the plain per-program man page vs. a captured
+     bare `--help`) silently went to the captured doc instead of the man page. Fixed by sorting on
+     `(key.len(), is_man())` instead of key length alone, making the man page win ties explicitly
+     rather than relying on vec ordering + tie-break direction lining up by accident (they didn't).
+     Documented as an explicit tie-break rule in docs/SCOPE.md §5.6 since it wasn't stated
+     anywhere before this bug surfaced it.
+  3. Typing `git commit` didn't bring up the `git-commit` man page. This turned out to be the
+     same root cause as #4 below, surfacing as "the feature doesn't work" because the crash it
+     caused looked like nothing happened.
+  4. `Alt-m` panicked with "RefCell already borrowed" whenever subcommands were typed (both when
+     the target page existed and when it didn't) but never for the bare program name. Root cause:
+     `match man_cache.borrow()....cloned() { ... None => fetch_man_page_async(...) }` — Rust
+     extends a match scrutinee's temporaries to live until the end of the *entire* match, all arms
+     included, not just until the scrutinee is evaluated. The `Ref` from `.borrow()` was therefore
+     still alive when the `None` arm called `fetch_man_page_async`, which does its own
+     `cache.borrow_mut()` — an immutable borrow still outstanding across a mutable one, straight
+     `RefCell` panic. Confirmed against a minimal repro (`match cache.borrow() {...}` vs. binding
+     to a `let` first) before trusting the diagnosis. Only reachable through the subcommand-keyed
+     path: the bare-program-name key is always already `Found`/`NotFound` by the time `Alt-m` is
+     pressed (S2 entry already triggered its fetch), so that arm never touched `borrow_mut()` and
+     never panicked — which is why it looked like "adaptive-manpage works, but only without
+     subcommands." Fixed by binding the lookup to a `let cached = ...` before the `match`, so the
+     `Ref` drops at the end of that statement instead of being extended.

@@ -196,7 +196,12 @@ until the typed args change again, at which point automatic selection takes back
 Man pages slot into the same key/prefix/cycling machinery §5.5 already describes for captured
 `--help` docs, rather than being a bolted-on separate panel — a man entry's "key" is an args
 prefix exactly like a captured doc's, so the existing longest-prefix default-selection, staleness
-(red title), and cycling logic apply to both uniformly with no special-casing.
+(red title), and cycling logic apply to both uniformly with no special-casing. One addition to
+§5.5's default-selection rule: when a man entry and a captured entry are tied for longest matching
+key (most commonly both empty, e.g. the plain per-program man page vs. a captured bare `--help`
+with no args), the **man page wins the tie** — it's the more authoritative source. A strictly more
+specific captured doc (longer key) still wins outright, tie-breaking only applies at equal
+specificity.
 
 **Fetching.** No man page is looked up until the program it belongs to is actually current in S2
 — never eagerly for every binary on `PATH`, and never before S2 is entered. The lookup itself

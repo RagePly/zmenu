@@ -278,17 +278,24 @@ fn man_page_name(program: &str, key: &[String]) -> String {
     }
 }
 
-/// Character columns the doc hub's text area can currently fit, derived
-/// from the monospace font's actual rendered advance width (via Pango
-/// metrics on the doc view, which already has the CSS `monospace` family
-/// applied) rather than a guessed constant — used to wrap fetched man
-/// pages (`MANWIDTH`) to the width the panel actually renders at
-/// (docs/SCOPE.md §5.6).
+/// Character columns the doc hub's text area can currently fit. Measured by
+/// laying out a run of digits through Pango on the actual doc view (which
+/// already has the CSS `monospace` family applied) and dividing the
+/// resulting pixel width by the run length, rather than
+/// `PangoFontMetrics::approximate_char_width` — Pango documents that value
+/// as explicitly inexact, and in practice it came out a few pixels
+/// narrower than the font's real advance width, so `man` wrapped at more
+/// columns than the panel could actually show and GTK's own word-wrap
+/// kicked in on top of it. The extra 1-column margin subtracted at the end
+/// absorbs any remaining rounding, favoring wrapping slightly early over
+/// overflowing again (docs/SCOPE.md §5.6).
 fn doc_hub_columns(doc_view: &gtk::TextView) -> u16 {
-    let metrics = doc_view.pango_context().metrics(None, None);
-    let char_width_px = (metrics.approximate_char_width() / gtk::pango::SCALE).max(1);
+    const SAMPLE_LEN: i32 = 40;
+    let layout = doc_view.create_pango_layout(Some(&"0".repeat(SAMPLE_LEN as usize)));
+    let (sample_width_px, _) = layout.pixel_size();
+    let char_width_px = (sample_width_px / SAMPLE_LEN).max(1);
     let usable_px = (WINDOW_WIDTH_PX - 2 * DOC_TEXT_MARGIN_PX).max(char_width_px);
-    (usable_px / char_width_px) as u16
+    ((usable_px / char_width_px) as u16).saturating_sub(1)
 }
 
 /// Kicks off a background `man` lookup for `(program, key)` unless one is
@@ -370,6 +377,10 @@ impl DocPanelEntry {
                 .unwrap_or_else(|| "zmenu: this doc's saved content is missing on disk.".to_string()),
         }
     }
+
+    fn is_man(&self) -> bool {
+        matches!(self, DocPanelEntry::Man { .. })
+    }
 }
 
 /// All docs available for `program`: resolved man pages first (sorted by
@@ -404,11 +415,16 @@ fn doc_panel_entries(program: &str, man_cache: &ManPageCache) -> Vec<DocPanelEnt
 /// Longest saved key that's a prefix of `args` wins; if none match, fall
 /// back to `previous` (a prior selection for this program, manual or auto)
 /// if it's still in range, else the first doc. `docs` must be non-empty.
+/// Ties (equal key length between a man page and a captured doc) go to the
+/// man page — it's the more authoritative source — which needs stating
+/// explicitly here rather than leaning on `max_by_key`'s "last element on a
+/// tie" behavior: man entries sort first in `doc_panel_entries`, so without
+/// this the tie would silently go the other way (docs/SCOPE.md §5.6).
 fn default_doc_index(docs: &[DocPanelEntry], args: &[String], previous: Option<usize>) -> usize {
     docs.iter()
         .enumerate()
         .filter(|(_, d)| is_prefix(d.key(), args))
-        .max_by_key(|(_, d)| d.key().len())
+        .max_by_key(|(_, d)| (d.key().len(), d.is_man()))
         .map(|(i, _)| i)
         .or_else(|| previous.filter(|&i| i < docs.len()))
         .unwrap_or(0)
@@ -901,7 +917,14 @@ fn build_ui(app: &Application) {
                         }
                     };
 
-                    match man_cache.borrow().get(&program).and_then(|m| m.get(&key)).cloned() {
+                    // Bound to a `let` rather than matched on directly: a
+                    // match scrutinee's temporaries live until the end of
+                    // the whole match (all arms), so matching on
+                    // `man_cache.borrow()....cloned()` directly would keep
+                    // that `Ref` alive into the `None` arm below and panic
+                    // on its `cache.borrow_mut()`.
+                    let cached = man_cache.borrow().get(&program).and_then(|m| m.get(&key)).cloned();
+                    match cached {
                         Some(ManPageState::Found(_)) | Some(ManPageState::NotFound) => on_ready(),
                         Some(ManPageState::Loading) => {} // already in flight
                         None => fetch_man_page_async(&program, &key, columns, &man_cache, on_ready),
