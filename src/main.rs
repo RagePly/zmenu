@@ -109,6 +109,32 @@ separator {
 "#;
 
 fn main() -> glib::ExitCode {
+    // strace on a cold launch (docs/LOGS.md) caught GDK blocking main() for
+    // 300+ms on a single D-Bus call to /org/freedesktop/portal/desktop
+    // (org.freedesktop.portal.Settings) — GTK's built-in query for the
+    // system's light/dark preference. The wait is D-Bus activating
+    // xdg-desktop-portal because it isn't running yet (the case right
+    // after login/reboot, before anything else has used a portal); once
+    // it's up, the same call returns in microseconds, which is why only
+    // the first launch pays for it. zmenu's CSS below hardcodes its own
+    // palette and never reads that preference either way, so the query is
+    // pure overhead here. GDK_DEBUG=no-portals (a real, documented GDK4
+    // flag — confirmed via `GDK_DEBUG=help`; GTK_DEBUG has no such value
+    // despite the similar name) skips it. Set before any GTK/glib call so
+    // it's in place before GDK reads it; done via env var (not a public
+    // API) since the portal query itself is internal to GtkSettings.
+    //
+    // SAFETY: no other threads exist yet — this is the first line of
+    // main(), before GTK, glib, or any thread pool has started.
+    unsafe {
+        match std::env::var("GDK_DEBUG") {
+            Ok(existing) if !existing.is_empty() => {
+                std::env::set_var("GDK_DEBUG", format!("{existing},no-portals"));
+            }
+            _ => std::env::set_var("GDK_DEBUG", "no-portals"),
+        }
+    }
+
     timing::init();
 
     // clap's Parser::parse() handles --help/--version itself (prints and
