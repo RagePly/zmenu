@@ -6,6 +6,7 @@ mod man_page;
 use clap::Parser;
 use fuzzy_matcher::skim::SkimMatcherV2;
 use fuzzy_matcher::FuzzyMatcher;
+use gtk::gio;
 use gtk::gio::prelude::ListModelExt;
 use gtk::prelude::*;
 use gtk::{gdk, glib, Application, ApplicationWindow};
@@ -689,7 +690,16 @@ fn load_css() {
 fn build_ui(app: &Application) {
     load_css();
 
-    let candidates = Rc::new(apps::path_executables());
+    // Populated asynchronously below, off the main thread: scanning every
+    // `PATH` directory can hit real disk I/O on a cold cache (the first
+    // launch after boot/restart), and blocking here would delay
+    // `window.present()`/keyboard grab by however long that scan takes.
+    // Starting empty and filling in once the scan lands keeps the window
+    // and keyboard responsive immediately, matching dmenu's instant-typing
+    // feel; the search list itself only appears once a query is typed
+    // (see `refilter`), so an empty `candidates` in the meantime is
+    // invisible unless the scan is still running when typing starts.
+    let candidates: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
 
     let window = ApplicationWindow::builder()
         .application(app)
@@ -828,7 +838,7 @@ fn build_ui(app: &Application) {
 
     update_view(
         &entry,
-        &candidates,
+        &candidates.borrow(),
         &list_box,
         &scroller,
         &shown,
@@ -836,6 +846,35 @@ fn build_ui(app: &Application) {
         &man_cache,
         &hub,
     );
+
+    // Off-thread PATH scan (see `candidates`'s declaration above): once it
+    // lands, refresh whichever view is current so a query typed while the
+    // scan was still running picks up the full candidate list.
+    glib::spawn_future_local({
+        let candidates = candidates.clone();
+        let entry = entry.clone();
+        let list_box = list_box.clone();
+        let scroller = scroller.clone();
+        let shown = shown.clone();
+        let doc_selections = doc_selections.clone();
+        let man_cache = man_cache.clone();
+        let hub = hub.clone();
+        async move {
+            if let Ok(found) = gio::spawn_blocking(apps::path_executables).await {
+                *candidates.borrow_mut() = found;
+                update_view(
+                    &entry,
+                    &candidates.borrow(),
+                    &list_box,
+                    &scroller,
+                    &shown,
+                    &doc_selections,
+                    &man_cache,
+                    &hub,
+                );
+            }
+        }
+    });
 
     entry.connect_changed({
         let candidates = candidates.clone();
@@ -848,7 +887,7 @@ fn build_ui(app: &Application) {
         move |entry| {
             update_view(
                 entry,
-                &candidates,
+                &candidates.borrow(),
                 &list_box,
                 &scroller,
                 &shown,
@@ -872,7 +911,7 @@ fn build_ui(app: &Application) {
         move |entry, _pspec| {
             update_view(
                 entry,
-                &candidates,
+                &candidates.borrow(),
                 &list_box,
                 &scroller,
                 &shown,
