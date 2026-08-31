@@ -913,6 +913,7 @@ dependencies = [
  "fuzzy-matcher",
  "gtk4",
  "gtk4-layer-shell",
+ "libc",
  "md5",
  "serde",
  "serde_json",

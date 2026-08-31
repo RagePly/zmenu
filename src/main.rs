@@ -2,6 +2,7 @@ mod apps;
 mod cli;
 mod doc_hub;
 mod man_page;
+mod timing;
 
 use clap::Parser;
 use fuzzy_matcher::skim::SkimMatcherV2;
@@ -108,6 +109,8 @@ separator {
 "#;
 
 fn main() -> glib::ExitCode {
+    timing::init();
+
     // clap's Parser::parse() handles --help/--version itself (prints and
     // exits) before this ever returns, so the GUI never launches for those
     // either — only the explicit --clean-cache branch below needs its own
@@ -127,6 +130,7 @@ fn main() -> glib::ExitCode {
     }
 
     let app = Application::builder().application_id(APP_ID).build();
+    timing::mark("gtk Application built");
     app.connect_activate(build_ui);
     app.run()
 }
@@ -688,7 +692,8 @@ fn load_css() {
 }
 
 fn build_ui(app: &Application) {
-    load_css();
+    timing::mark("build_ui entered (activate signal fired)");
+    timing::time("load_css", load_css);
 
     // Populated asynchronously below, off the main thread: scanning every
     // `PATH` directory can hit real disk I/O on a cold cache (the first
@@ -708,6 +713,7 @@ fn build_ui(app: &Application) {
         .default_width(640)
         .resizable(false)
         .build();
+    timing::mark("ApplicationWindow built");
 
     // Turn the window into a wlr-layer-shell surface (must happen before it's
     // realized). Anchored to the bottom-left corner (two perpendicular edges,
@@ -730,6 +736,10 @@ fn build_ui(app: &Application) {
     // Exclusive: grab keyboard focus immediately on map, no click needed —
     // this is a keyboard-driven launcher, so on-demand focus would be wrong.
     window.set_keyboard_mode(KeyboardMode::Exclusive);
+    timing::mark("layer shell configured");
+
+    window.connect_realize(|_| timing::mark("window: realize"));
+    window.connect_map(|_| timing::mark("window: map (compositor-visible)"));
 
     let list_box = gtk::ListBox::new();
     list_box.set_selection_mode(gtk::SelectionMode::Single);
@@ -860,7 +870,9 @@ fn build_ui(app: &Application) {
         let man_cache = man_cache.clone();
         let hub = hub.clone();
         async move {
-            if let Ok(found) = gio::spawn_blocking(apps::path_executables).await {
+            timing::mark("PATH scan: spawning off main thread");
+            if let Ok(found) = gio::spawn_blocking(|| timing::time("PATH scan", apps::path_executables)).await {
+                timing::mark("PATH scan: result received on main thread");
                 *candidates.borrow_mut() = found;
                 update_view(
                     &entry,
@@ -1135,8 +1147,10 @@ fn build_ui(app: &Application) {
     });
     window.add_controller(key_controller);
 
+    timing::mark("window.present() about to be called");
     window.present();
     entry.grab_focus();
+    timing::mark("entry.grab_focus() called");
 }
 
 fn refilter(

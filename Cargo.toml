@@ -11,3 +11,15 @@ gtk4-layer-shell = "0.8.0"
 md5 = "0.8.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
+
+# Only pulled in by the `startup-timing` feature (see src/timing.rs) for
+# `getrusage(2)` (page-fault counts) and `sysconf(_SC_CLK_TCK)` (to convert
+# /proc/self/stat's starttime from clock ticks to seconds).
+libc = { version = "0.2", optional = true }
+
+[features]
+# cargo build --features startup-timing
+# Appends startup-phase checkpoints (elapsed time + cumulative minor/major
+# page faults) to a log file, off by default and adding no cost to a normal
+# build. See src/timing.rs for what's measured and why.
+startup-timing = ["dep:libc"]
