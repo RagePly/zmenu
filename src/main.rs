@@ -129,7 +129,15 @@ fn main() -> glib::ExitCode {
         };
     }
 
-    let app = Application::builder().application_id(APP_ID).build();
+    // NON_UNIQUE skips GApplication's D-Bus registration/single-instance
+    // handshake: zmenu calls app.quit() right after Escape or Enter (see
+    // below), so it's never a resident process a second launch could
+    // re-activate — that handshake was pure overhead, and a cold D-Bus/dconf
+    // config read made it worse on the first launch after a restart.
+    let app = Application::builder()
+        .application_id(APP_ID)
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
     timing::mark("gtk Application built");
     app.connect_activate(build_ui);
     app.run()
