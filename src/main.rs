@@ -124,9 +124,26 @@ fn main() -> glib::ExitCode {
     // it's in place before GDK reads it; done via env var (not a public
     // API) since the portal query itself is internal to GtkSettings.
     //
+    // With the portal query gone, the next-largest cold-launch cost (see
+    // docs/LOGS.md) sits in window realization itself: GTK4's default GL
+    // renderer initializes the GPU driver stack (Mesa's Xe kernel driver —
+    // GEM_CREATE, VM_BIND, EXEC and hundreds of sync-object ioctls, per
+    // strace) the first time anything touches the GPU render node since
+    // boot. That's real driver/kernel work, not something file-cache
+    // warming reaches. zmenu's UI is flat colors and text with no
+    // animations or GPU-bound effects, so there's nothing to lose by
+    // rendering it in software instead: GSK_RENDERER=cairo (a real,
+    // documented GSK value — confirmed via `GSK_RENDERER=help`) skips GPU
+    // initialization entirely. Measured even on an already-warm system,
+    // this alone cut present()->realize from ~12ms to ~0.15ms and
+    // present()->map (visible) from ~20ms to ~8ms.
+    //
     // SAFETY: no other threads exist yet — this is the first line of
     // main(), before GTK, glib, or any thread pool has started.
     unsafe {
+        if std::env::var_os("GSK_RENDERER").is_none() {
+            std::env::set_var("GSK_RENDERER", "cairo");
+        }
         match std::env::var("GDK_DEBUG") {
             Ok(existing) if !existing.is_empty() => {
                 std::env::set_var("GDK_DEBUG", format!("{existing},no-portals"));
