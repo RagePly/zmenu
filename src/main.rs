@@ -357,36 +357,34 @@ fn man_page_name(program: &str, key: &[String]) -> String {
     }
 }
 
-/// Character columns the doc hub's text area can currently fit. Measured by
-/// laying out a run of digits through Pango on the actual doc view (which
-/// already has the CSS `monospace` family applied) and dividing the
-/// resulting pixel width by the run length, rather than
-/// `PangoFontMetrics::approximate_char_width` — Pango documents that value
-/// as explicitly inexact. The available width itself comes from the doc
-/// view's real allocated width (`Widget::width`), not the `WINDOW_WIDTH_PX`
-/// constant — a static assumption kept overshooting in practice (still ~10
-/// characters too wide even after switching to the more precise per-glyph
-/// measurement above), most likely from chrome this calculation has no
-/// direct visibility into (scrollbar reservation, theme padding on the
-/// `textview`/`scrolledwindow` CSS nodes). Falls back to the constant only
-/// before the widget has ever been allocated. `SAFETY_MARGIN_COLUMNS`
-/// trims a further empirically-chosen cushion so any *remaining*
-/// unaccounted-for overhead wraps a little early rather than overflowing
-/// again — favor re-tuning this constant over re-deriving the pixel math
-/// if reports still say it's too wide (docs/SCOPE.md §5.6).
+/// Character columns the doc hub's text area can currently fit, for wrapping
+/// man pages (docs/SCOPE.md §5.6). Character width is measured by laying out
+/// a run of digits through Pango on the actual doc view, since
+/// `PangoFontMetrics::approximate_char_width` is documented as inexact. The
+/// available width is the view's allocated width, falling back to
+/// `WINDOW_WIDTH_PX` before it has ever been allocated.
 fn doc_hub_columns(doc_view: &gtk::TextView) -> u16 {
-    const SAMPLE_LEN: i32 = 40;
-    const SAFETY_MARGIN_COLUMNS: u16 = 3;
+    const SAMPLE_LEN: usize = 40;
 
-    let layout = doc_view.create_pango_layout(Some(&"0".repeat(SAMPLE_LEN as usize)));
-    let (sample_width_px, _) = layout.pixel_size();
-    let char_width_px = (sample_width_px / SAMPLE_LEN).max(1);
+    let layout = doc_view.create_pango_layout(Some(&"0".repeat(SAMPLE_LEN)));
+    // `size`, not `pixel_size`: the latter rounds to whole pixels.
+    let (sample_width, _) = layout.size();
+    let char_width_px =
+        f64::from(sample_width) / f64::from(gtk::pango::SCALE) / SAMPLE_LEN as f64;
 
     let allocated_px = doc_view.width();
     let base_px = if allocated_px > 0 { allocated_px } else { WINDOW_WIDTH_PX };
-    let usable_px = (base_px - 2 * DOC_TEXT_MARGIN_PX).max(char_width_px);
-    let raw_columns = usable_px / char_width_px;
-    (raw_columns as u16).saturating_sub(SAFETY_MARGIN_COLUMNS)
+    columns_fitting(base_px - 2 * DOC_TEXT_MARGIN_PX, char_width_px)
+}
+
+/// Whole characters of `char_width_px` that fit in `usable_px`, less a small
+/// reserve for the scrollbar. The character width must stay fractional:
+/// truncating e.g. 8.8px to 8px overestimates the columns by 10%.
+fn columns_fitting(usable_px: i32, char_width_px: f64) -> u16 {
+    const SCROLLBAR_RESERVE_COLUMNS: u16 = 2;
+
+    let columns = (f64::from(usable_px) / char_width_px.max(1.0)) as u16;
+    columns.saturating_sub(SCROLLBAR_RESERVE_COLUMNS).max(1)
 }
 
 /// Kicks off a background `man` lookup for `(program, key)` unless one is
@@ -1458,7 +1456,7 @@ fn launch(command_line: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{completed_subcommand_tokens, default_doc_index, doc_hub, doc_relevance_order, DocPanelEntry};
+    use super::{columns_fitting, completed_subcommand_tokens, default_doc_index, doc_hub, doc_relevance_order, DocPanelEntry};
 
     fn v(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
@@ -1569,5 +1567,17 @@ mod tests {
         // Cursor placed back inside "git" (before the space) — no args are
         // "before the cursor" from the S1/S2 boundary's perspective.
         assert_eq!(completed_subcommand_tokens("git commit ", 1), v(&[]));
+    }
+
+    #[test]
+    fn columns_account_for_fractional_character_width() {
+        // 70 characters of 8.8px fit in 624px (78 if truncated to 8px),
+        // less the two reserved for the scrollbar.
+        assert_eq!(columns_fitting(624, 8.8), 68);
+    }
+
+    #[test]
+    fn columns_never_reach_zero() {
+        assert_eq!(columns_fitting(0, 8.8), 1);
     }
 }

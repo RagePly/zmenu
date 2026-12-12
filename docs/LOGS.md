@@ -453,3 +453,11 @@ same convention as before.
   `enter-monitor` signal. The initial margin uses the *shortest* monitor, so the surface is
   on-screen everywhere and the signal can fire. Known trade-off: on a taller monitor the prompt may
   appear slightly low for a frame before it's corrected.
+
+- **2026-12-12 (branch `fix-man-page-width`)** — Root cause of the man page width overshoot: not
+  hidden scrollbar/theme chrome, as guessed on 2026-08-10, but integer division in
+  `doc_hub_columns`. The measured character width (8.8px with the current font) was truncated to
+  8px, so `MANWIDTH` came out as 75 columns (660px) when only 70 fit in the 624px text area. The
+  width is now kept fractional, and the empirical 3-column safety margin became a 2-column reserve
+  for the scrollbar. `man` was checked separately and does respect `MANWIDTH`, except for
+  preformatted lines, which it never wraps.

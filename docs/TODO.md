@@ -20,8 +20,8 @@ See docs/SCOPE.md §5.6 for the full design.
 - [x] `man <name>` lookup, run on a background thread so S2 never blocks on it (§5.6 "Fetching")
 - [x] Fetched lazily on S2 entry only — no pre-fetching for every `PATH` binary (§5.6 "Fetching"),
       plus automatically once a typed subcommand word is complete (§5.6 "Adaptive-manpage")
-- [ ] **Rendered as plain text wrapped to the doc hub's actual column width** (`MANWIDTH`) — still
-      too wide in the real app (§5.6 "Rendering"); confirmed not fixed yet, next up
+- [ ] **Rendered as plain text wrapped to the doc hub's actual column width** (`MANWIDTH`) — root
+      cause of the overshoot fixed (§5.6 "Rendering"); awaiting confirmation in the real app
 - [x] Man entries merged into the existing per-program doc list/cycle, ordered by relevance to the
       typed args (candidates first, longest/most-specific first, man-before-captured tie-break —
       SCOPE.md §5.5 "Doc ordering"/"Cycling", confirmed working against a real repro)

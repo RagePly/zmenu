@@ -234,8 +234,10 @@ display instead of an arbitrary guess. Column count is derived from the doc hub'
 width* (not the window-width constant — a static assumption kept overshooting once chrome like
 scrollbar reservation and theme padding are in the mix) divided by the monospace font's real
 per-glyph advance width, measured by laying out a run of digits through Pango rather than trusting
-`PangoFontMetrics`' explicitly-documented-as-approximate character width; a small empirically-tuned
-column margin is trimmed on top for whatever's still unaccounted for. groff's backspace-based
+`PangoFontMetrics`' explicitly-documented-as-approximate character width. That width is kept
+fractional (rounding it to whole pixels skews the column count by up to 10%), and two columns are
+reserved for the scrollbar. Lines `man` itself doesn't wrap (preformatted examples, tables) can still
+exceed the column count and are soft-wrapped by the text view. groff's backspace-based
 bold/underline overstrike sequences (emitted even for non-tty output) are stripped to plain
 characters before display, the same transformation `col -bx` does.
 
