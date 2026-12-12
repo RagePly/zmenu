@@ -35,7 +35,8 @@ See docs/SCOPE.md §5.6 for the full design.
 - [x] Faster startup: background `PATH` scan, no D-Bus registration or portal query, Cairo renderer
 - [x] Multi-monitor support: prompt centered on the monitor it opens on, panel height capped to the
       space above the prompt (STYLE.md)
-- [ ] Run `docs/RELEASE_CHECKLIST.md` on `release-0.2.0`, merge to `main`, tag `v0.2.0`
+- [x] Run `docs/RELEASE_CHECKLIST.md` on `release-0.2.0`, merge to `main`
+- [ ] Tag `v0.2.0`
 
 ## 0.3.0 — Autocompletion
 
