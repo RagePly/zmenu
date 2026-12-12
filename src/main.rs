@@ -8,17 +8,15 @@ use clap::Parser;
 use fuzzy_matcher::skim::SkimMatcherV2;
 use fuzzy_matcher::FuzzyMatcher;
 use gtk::gio;
-use gtk::gio::prelude::ListModelExt;
 use gtk::prelude::*;
 use gtk::{gdk, glib, Application, ApplicationWindow};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 const APP_ID: &str = "dev.zmenu.Zmenu";
-/// Window width (px). Fixed, and used below to compute the left margin that
-/// centers the window horizontally — see `monitor_anchor_margins`.
+/// Window width (px). Fixed; the compositor centers it horizontally.
 const WINDOW_WIDTH_PX: i32 = 640;
 /// Height cap (px) shared by the two panels that alternate above the
 /// prompt: both the search list and the doc hub shrink to fit their content
@@ -27,13 +25,12 @@ const WINDOW_WIDTH_PX: i32 = 640;
 /// search list are selectable/cyclable regardless of count (§
 /// move_selection) — only how much is visible at once is capped here.
 const MAX_LIST_HEIGHT_PX: i32 = 600;
-/// Rough height of the entry row alone (px), used with MAX_LIST_HEIGHT_PX to
-/// estimate the window's height at its largest (list fully expanded), so
-/// that size can be centered on the monitor — see `monitor_anchor_margins`.
+/// Rough height of the entry row alone (px), used to center the prompt
+/// vertically on the monitor — see `centering_bottom_margin`.
 const ENTRY_HEIGHT_ESTIMATE_PX: i32 = 50;
-/// Fallback monitor size (px) if none can be queried (see
-/// `primary_monitor_size`) — a common 1080p logical size.
-const FALLBACK_MONITOR_SIZE_PX: (i32, i32) = (1920, 1080);
+/// Fallback monitor height (px) if none can be queried (see
+/// `smallest_monitor_height`) — a common 1080p logical size.
+const FALLBACK_MONITOR_HEIGHT_PX: i32 = 1080;
 /// Number of rows to keep visible past the selection before the list scrolls
 /// (vim `scrolloff`-style), on both the top and bottom edge.
 const SCROLL_MARGIN: i32 = 2;
@@ -186,29 +183,55 @@ fn main() -> glib::ExitCode {
     app.run()
 }
 
-/// Logical-pixel size (already DPI/scale-adjusted by GDK) of the first
-/// monitor reported by the display, or `FALLBACK_MONITOR_SIZE_PX` if none is
-/// available.
-fn primary_monitor_size() -> (i32, i32) {
+/// Logical-pixel height (already DPI/scale-adjusted by GDK) of the shortest
+/// connected monitor, or `FALLBACK_MONITOR_HEIGHT_PX` if none is available.
+fn smallest_monitor_height() -> i32 {
     gdk::Display::default()
-        .and_then(|display| display.monitors().item(0))
-        .and_then(|obj| obj.downcast::<gdk::Monitor>().ok())
-        .map(|monitor| {
-            let geometry = monitor.geometry();
-            (geometry.width(), geometry.height())
+        .and_then(|display| {
+            display
+                .monitors()
+                .iter::<gdk::Monitor>()
+                .flatten()
+                .map(|monitor| monitor.geometry().height())
+                .min()
         })
-        .unwrap_or(FALLBACK_MONITOR_SIZE_PX)
+        .unwrap_or(FALLBACK_MONITOR_HEIGHT_PX)
 }
 
-/// Left/bottom layer-shell margins that center the window horizontally, and
-/// vertically center its *largest* possible size (list fully expanded) on
-/// the real monitor — so the prompt lands in the same, correctly-centered
-/// spot on any screen, regardless of resolution or DPI scaling.
-fn monitor_anchor_margins() -> (i32, i32) {
-    let (monitor_width, monitor_height) = primary_monitor_size();
-    let margin_left = ((monitor_width - WINDOW_WIDTH_PX) / 2).max(0);
-    let margin_bottom = ((monitor_height - ENTRY_HEIGHT_ESTIMATE_PX) / 2).max(0);
-    (margin_left, margin_bottom)
+/// Bottom layer-shell margin that vertically centers the prompt on a monitor
+/// of the given height.
+fn centering_bottom_margin(monitor_height: i32) -> i32 {
+    ((monitor_height - ENTRY_HEIGHT_ESTIMATE_PX) / 2).max(0)
+}
+
+/// Keeps the prompt vertically centered on whichever monitor the compositor
+/// opens the window on. That monitor isn't known until the surface is
+/// actually shown, so start from a margin that is on-screen on every monitor
+/// (a surface placed off-screen may never be reported as entering one), then
+/// correct it once GDK reports the real one.
+fn center_vertically_on_shown_monitor(window: &ApplicationWindow) {
+    window.set_margin(
+        Edge::Bottom,
+        centering_bottom_margin(smallest_monitor_height()),
+    );
+    window.connect_realize(|window| {
+        let Some(surface) = window.surface() else {
+            return;
+        };
+        let window = window.downgrade();
+        // Only the first monitor counts: a tall result list can later spill
+        // onto a monitor stacked above, which must not move the prompt.
+        let positioned = Cell::new(false);
+        surface.connect_enter_monitor(move |_, monitor| {
+            if positioned.replace(true) {
+                return;
+            }
+            if let Some(window) = window.upgrade() {
+                let height = monitor.geometry().height();
+                window.set_margin(Edge::Bottom, centering_bottom_margin(height));
+            }
+        });
+    });
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -767,23 +790,17 @@ fn build_ui(app: &Application) {
     timing::mark("ApplicationWindow built");
 
     // Turn the window into a wlr-layer-shell surface (must happen before it's
-    // realized). Anchored to the bottom-left corner (two perpendicular edges,
-    // so the surface isn't stretched) with margins computed from the actual
-    // monitor size below, rather than relying on the compositor's own
-    // (unspecified, and on at least one setup incorrect) placement of an
-    // unanchored surface. Left anchor + a centering margin gives horizontal
-    // centering explicitly; bottom anchor + a margin sized for the window's
-    // *largest* possible height keeps the prompt (the last child in the box
-    // below) fixed on screen as the result list above it grows or shrinks —
-    // see docs/SCOPE.md §5.2 and docs/STYLE.md.
+    // realized). Anchored to the bottom edge only: layer-shell centers a
+    // surface along any axis it isn't anchored on, so horizontal centering is
+    // right on any monitor without knowing its width. The bottom anchor keeps
+    // the prompt (the last child in the box below) fixed on screen as the
+    // result list above it grows or shrinks — see docs/SCOPE.md §5.2 and
+    // docs/STYLE.md.
     window.init_layer_shell();
     window.set_layer(Layer::Overlay);
     window.set_namespace(Some("zmenu"));
-    window.set_anchor(Edge::Left, true);
     window.set_anchor(Edge::Bottom, true);
-    let (margin_left, margin_bottom) = monitor_anchor_margins();
-    window.set_margin(Edge::Left, margin_left);
-    window.set_margin(Edge::Bottom, margin_bottom);
+    center_vertically_on_shown_monitor(&window);
     // Exclusive: grab keyboard focus immediately on map, no click needed —
     // this is a keyboard-driven launcher, so on-demand focus would be wrong.
     window.set_keyboard_mode(KeyboardMode::Exclusive);

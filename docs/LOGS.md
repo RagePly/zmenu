@@ -443,3 +443,13 @@ same convention as before.
   log`/`git add` scenario, plus updated the two prior tests that had asserted against
   `default_doc_index`'s old (pre-sort, full-search) contract. Documented the new cycle order in
   docs/SCOPE.md §5.5, superseding the "alphabetical by key" open-question answer it came from.
+
+- **2026-12-12 (branch `fix-multi-monitor-centering`)** — Prompt was off-center when opened on a
+  second, smaller monitor. Root cause: both margins were computed from `monitors().item(0)`, while
+  the compositor opens the window on the *focused* monitor (e.g. margins for a 2880×1800 laptop
+  panel applied on a 1920×1080 external one). A Wayland client can't ask which monitor is focused
+  before its surface is shown, so: the left anchor/margin is gone (layer-shell centers a surface on
+  an unanchored axis by itself), and the bottom margin is corrected on the surface's first
+  `enter-monitor` signal. The initial margin uses the *shortest* monitor, so the surface is
+  on-screen everywhere and the signal can fire. Known trade-off: on a taller monitor the prompt may
+  appear slightly low for a frame before it's corrected.

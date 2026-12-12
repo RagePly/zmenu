@@ -24,10 +24,9 @@ how each rule came to be (feedback given, bugs chased, things tried and supersed
   docs/LOGS.md, 2026-08-09 "cycle through all matches").
 - **Prompt position**: the prompt (entry) must stay fixed on screen regardless of how tall the
   result list above it currently is — the list grows/shrinks without displacing the prompt.
-  Position must be computed from the actual monitor size (queried via GDK at runtime), not a
-  hardcoded pixel guess — a fixed guess broke on at least one high-DPI screen. (User has since
-  hand-tuned the exact margin values in `src/main.rs`; the "query real monitor size, don't
-  hardcode" principle still stands.)
+  It must be centered on the monitor the window actually opens on (not the first one listed),
+  whatever that monitor's resolution: horizontally by the compositor, vertically from that
+  monitor's real height (queried via GDK at runtime), never a hardcoded pixel guess.
 - **Font**: monospace, everywhere (prompt entry and result list).
 - **Result list order**: reverse — the closest/best match is the *last* (bottom) row, right
   above the prompt; less relevant matches are further up. Default selection on a fresh query is
