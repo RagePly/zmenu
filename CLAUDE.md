@@ -37,7 +37,7 @@ docs/SCOPE.md §7 for the full breakdown and rationale, and
 [docs/TODO.md](docs/TODO.md) for the concrete task checklist per
 milestone. Short version: **0.1.0** the whole S2 doc hub (help capture
 via Alt-h, multi-doc keying/cycling, hub scrolling — done, see Status
-below), **0.2.0** manpage support, **0.3.0** autocompletion, **1.0.0**
+below), **0.2.0** manpage support (done), **0.3.0** autocompletion, **1.0.0**
 catch-all for everything else, lower-priority. Each milestone is a
 release boundary — working code merged to `main`, not a snapshot of work
 in progress. Check docs/SCOPE.md §7 and docs/TODO.md before picking up
@@ -70,11 +70,17 @@ when the shown doc doesn't match what's typed, and Ctrl-Shift-Left/Right
 cycling), Ctrl-jk/Ctrl-du doc hub scrolling, click/Tab committing a
 result to the prompt, and the `--clean-cache` CLI flag (`src/cli.rs`, via
 `clap`). A retrospective review of this milestone's docs/code is in
-docs/FEEDBACK.md; its docstring/README follow-up is scheduled under 0.2.0
-in docs/TODO.md. Still outstanding for later milestones: 0.2.0 (man-page
-lookup as the hub's first doc, plus that docstring/README refactor),
-0.3.0 (the argument-completion list — explicitly deferred, not
-forgotten).
+docs/FEEDBACK.md; its docstring/README follow-up was done under 0.2.0.
+
+0.2.0's feature work is done and confirmed (release tracked in
+docs/TODO.md): man pages in the doc hub per docs/SCOPE.md §5.6
+(`src/man_page.rs` — background fetch on entering Args stage, wrapped to
+the hub's width, automatic per-subcommand lookup plus Alt-m to force it),
+docs ordered by relevance to the typed args, faster startup (optional
+`startup-timing` feature, see `src/timing.rs`), and multi-monitor-aware
+prompt centering and panel height (`fit_to_shown_monitor`). Still
+outstanding for later milestones: 0.3.0 (the argument-completion list —
+explicitly deferred, not forgotten).
 
 A first attempt at the doc hub was built directly on `main`, ran into an
 unproductive multi-round bughunt over its height not being capped, and was

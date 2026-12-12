@@ -28,7 +28,7 @@ not a snapshot of in-progress work.
 
 - Application fuzzy-finding [done] — S1, on `main`.
 - Bash autocompletion [planned, 0.3.0] — arg-completion list, see §6 and §7.
-- Manpage rendering [in progress, 0.2.0] — lazy background fetch on S2 entry, width-fitted plain
+- Manpage rendering [done, 0.2.0] — lazy background fetch on S2 entry, width-fitted plain
   text, adaptive per-subcommand lookup (`Alt-m`); see §5.6 and §7.
 - Custom output saving [done, 0.1.0] — help capture (bound to `Alt-h`), content-addressed storage
   + JSON index (`src/doc_hub.rs`), multi-doc keying/cycling (§5.5); released as part of `v0.1.0`.
@@ -306,9 +306,9 @@ Merging a milestone's last piece into `main` is what closes it out.
   committing a result to the prompt, and the `--clean-cache` CLI flag (§8) that manages this
   milestone's own cache. A post-release review of this milestone lives in docs/FEEDBACK.md; the
   concrete follow-up tasks it produced are tracked in docs/TODO.md.
-- **0.2.0 — Manpage support.** *(in progress)* The doc hub's man-page lookup and rendering,
+- **0.2.0 — Manpage support.** *(done)* The doc hub's man-page lookup and rendering,
   sorting first in a program's doc cycle, ahead of its args-keyed `--help` captures (§5.5's "man
-  page, once implemented, sorts first" rule); lazy background fetch on S2 entry, width-fitted
+  page sorts first" rule); lazy background fetch on S2 entry, width-fitted
   plain-text rendering, and adaptive per-subcommand lookup bound to `Alt-m` — see §5.6. Also
   carried a docs/FEEDBACK.md follow-up, now done: refactoring the project's docstrings and
   README.md — see docs/TODO.md for the breakdown.

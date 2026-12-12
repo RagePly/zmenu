@@ -13,15 +13,15 @@ file tracks what's left, not history; see docs/LOGS.md for the reasoning behind 
 - [x] `--clean-cache` CLI flag (§8)
 - [x] `docs/RELEASE_CHECKLIST.md` run on `release-0.1.0`, tagged `v0.1.0`
 
-## 0.2.0 — Manpage support
+## 0.2.0 — Manpage support *(done)*
 
 See docs/SCOPE.md §5.6 for the full design.
 
 - [x] `man <name>` lookup, run on a background thread so S2 never blocks on it (§5.6 "Fetching")
 - [x] Fetched lazily on S2 entry only — no pre-fetching for every `PATH` binary (§5.6 "Fetching"),
       plus automatically once a typed subcommand word is complete (§5.6 "Adaptive-manpage")
-- [ ] **Rendered as plain text wrapped to the doc hub's actual column width** (`MANWIDTH`) — root
-      cause of the overshoot fixed (§5.6 "Rendering"); awaiting confirmation in the real app
+- [x] Rendered as plain text wrapped to the doc hub's actual column width (`MANWIDTH`, §5.6
+      "Rendering")
 - [x] Man entries merged into the existing per-program doc list/cycle, ordered by relevance to the
       typed args (candidates first, longest/most-specific first, man-before-captured tie-break —
       SCOPE.md §5.5 "Doc ordering"/"Cycling", confirmed working against a real repro)
@@ -32,6 +32,10 @@ See docs/SCOPE.md §5.6 for the full design.
       (see docs/LOGS.md for the dated entry). Still outstanding from that pass:
   - Add a real screenshot/gif of the doc hub to the README (left as a placeholder — needs a
     human to capture it, not generated in-session)
+- [x] Faster startup: background `PATH` scan, no D-Bus registration or portal query, Cairo renderer
+- [x] Multi-monitor support: prompt centered on the monitor it opens on, panel height capped to the
+      space above the prompt (STYLE.md)
+- [ ] Run `docs/RELEASE_CHECKLIST.md` on `release-0.2.0`, merge to `main`, tag `v0.2.0`
 
 ## 0.3.0 — Autocompletion
 
