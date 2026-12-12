@@ -461,3 +461,11 @@ same convention as before.
   width is now kept fractional, and the empirical 3-column safety margin became a 2-column reserve
   for the scrollbar. `man` was checked separately and does respect `MANWIDTH`, except for
   preformatted lines, which it never wraps.
+
+- **2026-12-12 (branch `fix-panel-height-small-monitor`)** — Feedback: the doc hub is too tall on a
+  smaller display; capping it right at the top edge is fine there, and the height on the larger
+  screen should stay. With the prompt centered on a 1080px-high monitor only ~515px remain above
+  it, less than `MAX_LIST_HEIGHT_PX` (600) plus the hub's title. The cap is now lowered to the
+  available space in the same `enter-monitor` handler that centers the prompt. Applied to the
+  search list too, which overflowed the same way; `refilter`'s `Never`/`Automatic` scrollbar switch
+  compares against the lowered cap, since `Never` would ignore it.

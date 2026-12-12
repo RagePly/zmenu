@@ -27,6 +27,9 @@ how each rule came to be (feedback given, bugs chased, things tried and supersed
   It must be centered on the monitor the window actually opens on (not the first one listed),
   whatever that monitor's resolution: horizontally by the compositor, vertically from that
   monitor's real height (queried via GDK at runtime), never a hardcoded pixel guess.
+- **Panel height on short monitors**: the search list and doc hub (title included) never extend
+  past the top edge of the monitor. Where there's less than `MAX_LIST_HEIGHT_PX` above the prompt,
+  the cap is lowered to the space available, so a full panel ends right at the top edge.
 - **Font**: monospace, everywhere (prompt entry and result list).
 - **Result list order**: reverse — the closest/best match is the *last* (bottom) row, right
   above the prompt; less relevant matches are further up. Default selection on a fresh query is

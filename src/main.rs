@@ -19,8 +19,9 @@ const APP_ID: &str = "dev.zmenu.Zmenu";
 /// Window width (px). Fixed; the compositor centers it horizontally.
 const WINDOW_WIDTH_PX: i32 = 640;
 /// Height cap (px) shared by the two panels that alternate above the
-/// prompt: both the search list and the doc hub shrink to fit their content
-/// up to this cap via GTK's propagate-natural-height/max-content-height
+/// prompt, lowered on monitors too short for it (see `fit_to_shown_monitor`).
+/// Both the search list and the doc hub shrink to fit their content up to
+/// the cap via GTK's propagate-natural-height/max-content-height
 /// mechanism, scrolling internally for anything taller. All matches in the
 /// search list are selectable/cyclable regardless of count (§
 /// move_selection) — only how much is visible at once is capped here.
@@ -204,21 +205,42 @@ fn centering_bottom_margin(monitor_height: i32) -> i32 {
     ((monitor_height - ENTRY_HEIGHT_ESTIMATE_PX) / 2).max(0)
 }
 
-/// Keeps the prompt vertically centered on whichever monitor the compositor
-/// opens the window on. That monitor isn't known until the surface is
-/// actually shown, so start from a margin that is on-screen on every monitor
-/// (a surface placed off-screen may never be reported as entering one), then
-/// correct it once GDK reports the real one.
-fn center_vertically_on_shown_monitor(window: &ApplicationWindow) {
+/// Height cap (px) for a panel above the prompt so that the window stops at
+/// the monitor's top edge: the space left there, up to `MAX_LIST_HEIGHT_PX`.
+/// `chrome_height` is whatever else shares that space with the panel, the
+/// prompt included.
+fn panel_height_cap(monitor_height: i32, chrome_height: i32) -> i32 {
+    let available = monitor_height - centering_bottom_margin(monitor_height) - chrome_height;
+    available.clamp(ROW_HEIGHT_ESTIMATE_PX, MAX_LIST_HEIGHT_PX)
+}
+
+/// Fits the window to whichever monitor the compositor opens it on: centers
+/// the prompt vertically, and caps the panels above it to the space there.
+/// That monitor isn't known until the surface is actually shown, so start
+/// from a margin that is on-screen on every monitor (a surface placed
+/// off-screen may never be reported as entering one), then correct it once
+/// GDK reports the real one.
+fn fit_to_shown_monitor(
+    window: &ApplicationWindow,
+    entry: &gtk::Entry,
+    list_scroller: &gtk::ScrolledWindow,
+    hub: &DocHub,
+) {
     window.set_margin(
         Edge::Bottom,
         centering_bottom_margin(smallest_monitor_height()),
     );
-    window.connect_realize(|window| {
+    let entry = entry.clone();
+    let list_scroller = list_scroller.clone();
+    let hub = hub.clone();
+    window.connect_realize(move |window| {
         let Some(surface) = window.surface() else {
             return;
         };
         let window = window.downgrade();
+        let entry = entry.clone();
+        let list_scroller = list_scroller.clone();
+        let hub = hub.clone();
         // Only the first monitor counts: a tall result list can later spill
         // onto a monitor stacked above, which must not move the prompt.
         let positioned = Cell::new(false);
@@ -226,10 +248,16 @@ fn center_vertically_on_shown_monitor(window: &ApplicationWindow) {
             if positioned.replace(true) {
                 return;
             }
-            if let Some(window) = window.upgrade() {
-                let height = monitor.geometry().height();
-                window.set_margin(Edge::Bottom, centering_bottom_margin(height));
-            }
+            let Some(window) = window.upgrade() else {
+                return;
+            };
+            let height = monitor.geometry().height();
+            window.set_margin(Edge::Bottom, centering_bottom_margin(height));
+
+            let (_, entry_height, _, _) = entry.measure(gtk::Orientation::Vertical, -1);
+            list_scroller.set_max_content_height(panel_height_cap(height, entry_height));
+            hub.scroller
+                .set_max_content_height(panel_height_cap(height, entry_height + hub.header_height()));
         });
     });
 }
@@ -325,6 +353,17 @@ struct DocHub {
     scroller: gtk::ScrolledWindow,
     view: gtk::TextView,
     panel: gtk::Box,
+}
+
+impl DocHub {
+    /// Height (px) of the title and separator above the doc text. Computed
+    /// from the font rather than `Widget::measure`, which reports 0 for
+    /// widgets that are currently hidden.
+    fn header_height(&self) -> i32 {
+        const SEPARATOR_HEIGHT_PX: i32 = 1;
+        let (_, line_height) = self.title.create_pango_layout(Some("X")).pixel_size();
+        line_height + self.title.margin_top() + self.title.margin_bottom() + SEPARATOR_HEIGHT_PX
+    }
 }
 
 /// A man page fetch's outcome, keyed per `(program, key)` in `ManPageCache`
@@ -798,7 +837,6 @@ fn build_ui(app: &Application) {
     window.set_layer(Layer::Overlay);
     window.set_namespace(Some("zmenu"));
     window.set_anchor(Edge::Bottom, true);
-    center_vertically_on_shown_monitor(&window);
     // Exclusive: grab keyboard focus immediately on map, no click needed —
     // this is a keyboard-driven launcher, so on-demand focus would be wrong.
     window.set_keyboard_mode(KeyboardMode::Exclusive);
@@ -902,6 +940,7 @@ fn build_ui(app: &Application) {
         view: doc_view,
         panel: doc_panel,
     };
+    fit_to_shown_monitor(&window, &entry, &scroller, &hub);
 
     // Currently displayed (filtered) results, kept in sync with `list_box`'s
     // rows so keyboard navigation and launch can look up a row's command by
@@ -1311,7 +1350,7 @@ fn refilter(
     // `Never` only while the list is conservatively short enough to be
     // guaranteed under the cap anyway gets both: no gap when short, a real
     // cap once it's long enough that "gap or not" isn't visible either way.
-    let likely_fits_uncapped = top.len() as i32 * ROW_HEIGHT_ESTIMATE_PX <= MAX_LIST_HEIGHT_PX;
+    let likely_fits_uncapped = top.len() as i32 * ROW_HEIGHT_ESTIMATE_PX <= scroller.max_content_height();
     scroller.set_vscrollbar_policy(if likely_fits_uncapped {
         gtk::PolicyType::Never
     } else {
@@ -1456,7 +1495,7 @@ fn launch(command_line: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{columns_fitting, completed_subcommand_tokens, default_doc_index, doc_hub, doc_relevance_order, DocPanelEntry};
+    use super::{columns_fitting, panel_height_cap, completed_subcommand_tokens, default_doc_index, doc_hub, doc_relevance_order, DocPanelEntry};
 
     fn v(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
@@ -1579,5 +1618,16 @@ mod tests {
     #[test]
     fn columns_never_reach_zero() {
         assert_eq!(columns_fitting(0, 8.8), 1);
+    }
+
+    #[test]
+    fn panel_keeps_full_height_on_a_tall_monitor() {
+        assert_eq!(panel_height_cap(1800, 60), 600);
+    }
+
+    #[test]
+    fn panel_stops_at_the_top_edge_of_a_short_monitor() {
+        // 1080 - 515 (bottom margin) - 60 (prompt + header).
+        assert_eq!(panel_height_cap(1080, 60), 505);
     }
 }
