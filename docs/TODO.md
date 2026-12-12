@@ -13,7 +13,7 @@ file tracks what's left, not history; see docs/LOGS.md for the reasoning behind 
 - [x] `--clean-cache` CLI flag (§8)
 - [x] `docs/RELEASE_CHECKLIST.md` run on `release-0.1.0`, tagged `v0.1.0`
 
-## 0.2.0 — Manpage support *(done)*
+## 0.2.0 — Manpage support *(done, released as `v0.2.0`)*
 
 See docs/SCOPE.md §5.6 for the full design.
 
@@ -36,7 +36,7 @@ See docs/SCOPE.md §5.6 for the full design.
 - [x] Multi-monitor support: prompt centered on the monitor it opens on, panel height capped to the
       space above the prompt (STYLE.md)
 - [x] Run `docs/RELEASE_CHECKLIST.md` on `release-0.2.0`, merge to `main`
-- [ ] Tag `v0.2.0`
+- [x] Tag `v0.2.0`
 
 ## 0.3.0 — Autocompletion
 
