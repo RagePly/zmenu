@@ -469,3 +469,6 @@ same convention as before.
   available space in the same `enter-monitor` handler that centers the prompt. Applied to the
   search list too, which overflowed the same way; `refilter`'s `Never`/`Automatic` scrollbar switch
   compares against the lowered cap, since `Never` would ignore it.
+
+- **2026-12-12 (same branch)** — Feedback: a panel touching the top edge of the monitor looks
+  cramped; leave around 5px. Added `SCREEN_TOP_GAP_PX`, subtracted in `panel_height_cap`.

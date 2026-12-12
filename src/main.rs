@@ -29,6 +29,9 @@ const MAX_LIST_HEIGHT_PX: i32 = 600;
 /// Rough height of the entry row alone (px), used to center the prompt
 /// vertically on the monitor — see `centering_bottom_margin`.
 const ENTRY_HEIGHT_ESTIMATE_PX: i32 = 50;
+/// Gap (px) kept between the top edge of the monitor and a panel tall enough
+/// to reach it — see `panel_height_cap`.
+const SCREEN_TOP_GAP_PX: i32 = 5;
 /// Fallback monitor height (px) if none can be queried (see
 /// `smallest_monitor_height`) — a common 1080p logical size.
 const FALLBACK_MONITOR_HEIGHT_PX: i32 = 1080;
@@ -205,12 +208,16 @@ fn centering_bottom_margin(monitor_height: i32) -> i32 {
     ((monitor_height - ENTRY_HEIGHT_ESTIMATE_PX) / 2).max(0)
 }
 
-/// Height cap (px) for a panel above the prompt so that the window stops at
-/// the monitor's top edge: the space left there, up to `MAX_LIST_HEIGHT_PX`.
+/// Height cap (px) for a panel above the prompt so that the window stops
+/// `SCREEN_TOP_GAP_PX` short of the monitor's top edge: the space left there,
+/// up to `MAX_LIST_HEIGHT_PX`.
 /// `chrome_height` is whatever else shares that space with the panel, the
 /// prompt included.
 fn panel_height_cap(monitor_height: i32, chrome_height: i32) -> i32 {
-    let available = monitor_height - centering_bottom_margin(monitor_height) - chrome_height;
+    let available = monitor_height
+        - centering_bottom_margin(monitor_height)
+        - chrome_height
+        - SCREEN_TOP_GAP_PX;
     available.clamp(ROW_HEIGHT_ESTIMATE_PX, MAX_LIST_HEIGHT_PX)
 }
 
@@ -1626,8 +1633,8 @@ mod tests {
     }
 
     #[test]
-    fn panel_stops_at_the_top_edge_of_a_short_monitor() {
-        // 1080 - 515 (bottom margin) - 60 (prompt + header).
-        assert_eq!(panel_height_cap(1080, 60), 505);
+    fn panel_stops_just_below_the_top_edge_of_a_short_monitor() {
+        // 1080 - 515 (bottom margin) - 60 (prompt + header) - 5 (gap).
+        assert_eq!(panel_height_cap(1080, 60), 500);
     }
 }
